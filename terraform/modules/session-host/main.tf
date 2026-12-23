@@ -163,11 +163,12 @@ resource "azapi_resource_action" "data_disks" {
 
 module "login" {
   source   = "../role-assignment"
-  for_each = var.login_groups
+  for_each = var.logins
 
   scope     = azurerm_windows_virtual_machine.host.id
   role      = each.key
-  group_ids = each.value
+  group_ids = each.value.group_ids
+  user_ids  = each.value.user_ids
 }
 
 # Joins Entra ID, and enrols in Intune when that feature is on.

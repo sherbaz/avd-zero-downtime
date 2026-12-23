@@ -32,6 +32,8 @@ These checks always run, whatever the switches say: VM extensions, patch level, 
 | `hosts.vm_size`, `hosts.max_sessions` | Size of a host, and users per host |
 | `hosts.data_disks` | Extra drives on every host. See below |
 | `shared_storage.shares` | Shared drives. See below |
+| `users_group_object_id` | The Entra group whose members get a desktop |
+| `users_object_ids` | Single users who get a desktop too. Meant for a lab |
 | `existing.*`, `role_assignments.*` | See [Use what you already have](existing.md) |
 | `hosts.disconnected_timeout` | Hours before a disconnected session is signed out |
 | `rollout.validation_timeout_minutes` | How long new hosts may take to pass |

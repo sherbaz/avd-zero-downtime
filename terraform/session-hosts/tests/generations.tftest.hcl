@@ -99,12 +99,13 @@ run "sign_in_roles_per_host_in_an_existing_group" {
   command = plan
   variables {
     users_group_object_id = "11111111-1111-1111-1111-111111111111"
+    users_object_ids      = ["55555555-5555-5555-5555-555555555555"]
     existing              = { hosts_resource_group = { use = true, name = "corp-hosts" } }
     session_hosts         = { blue = { image_version = "2026.11.1", count = 1 }, green = { image_version = "", count = 0 } }
   }
 
   assert {
-    condition     = alltrue([for h in module.host : h.login_groups["Virtual Machine User Login"] == ["11111111-1111-1111-1111-111111111111"]])
+    condition     = alltrue([for h in module.host : h.login_groups["Virtual Machine User Login"] == ["11111111-1111-1111-1111-111111111111", "55555555-5555-5555-5555-555555555555"]])
     error_message = "Users must be able to sign in to the hosts, and only to those."
   }
 }

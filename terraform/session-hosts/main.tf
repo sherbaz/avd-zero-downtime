@@ -91,9 +91,9 @@ module "host" {
   registration_token      = var.registration_token
 
   # In a group with other machines, these roles must reach only the session hosts.
-  login_groups = var.existing.hosts_resource_group.use ? {
-    "Virtual Machine User Login"          = local.role_groups.vm_user_login
-    "Virtual Machine Administrator Login" = local.role_groups.vm_admin_login
+  logins = var.existing.hosts_resource_group.use ? {
+    "Virtual Machine User Login"          = { group_ids = local.role_groups.vm_user_login, user_ids = local.role_users.vm_user_login }
+    "Virtual Machine Administrator Login" = { group_ids = local.role_groups.vm_admin_login, user_ids = local.role_users.vm_admin_login }
   } : {}
 
   depends_on = [terraform_data.rollout_is_valid]

@@ -4,15 +4,15 @@ Test is the first environment to get every change. It starts as a small lab: one
 
 ## You need
 
-- An Azure subscription where you are Owner, with quota for 4 vCPUs of `Standard_D2as_v5` (two hosts exist during a rollout).
-- A Microsoft Entra group with your test user in it, and a licence that covers Windows 11 multi-session.
+- An Azure subscription where you are Owner, with quota for 4 vCPUs of `Standard_B2as_v2` (two hosts exist during a rollout). To use another size, change `hosts.vm_size` in `config/test.tfvars`.
+- A Microsoft Entra group with your test user in it, or only the test user if you cannot create a group. To sign in to the desktop, the user needs a licence that covers Windows 11 multi-session.
 - A GitHub repository where you are an administrator. GitHub environments in private repositories need a paid plan, and the production approval needs GitHub Enterprise.
 - On your computer: [PowerShell 7](https://learn.microsoft.com/powershell/), [Terraform](https://developer.hashicorp.com/terraform/install) 1.17, [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), [GitHub CLI](https://cli.github.com/) and Git.
 
 ## Steps
 
 1. Push this folder to your repository's `main` branch. The pipeline runs its checks and skips every environment, because they are all off.
-2. Set `location` in `config/common.tfvars`, and put the object ID of your Entra group in `users_group_object_id` in `config/test.tfvars`.
+2. Set `location` in `config/common.tfvars`, and put the object ID of your Entra group in `users_group_object_id` in `config/test.tfvars`. Without a group, put the object ID of the user in `users_object_ids` instead.
    To use a network or resource group that you already have, fill in `existing` too. See [Use what you already have](existing.md).
 3. Check that the image exists in your region. If the list is empty, pick another `sku` and change it in `config/test.tfvars`.
 
