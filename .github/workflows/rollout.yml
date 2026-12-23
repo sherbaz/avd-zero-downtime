@@ -112,4 +112,4 @@ jobs:
 
           Merging this adds patched hosts to $next beside the current ones. Users stay signed in.
           BODY
-          ./scripts/new-change-request.sh "$next" "avd/rollout-$next" "Patch $next with image $version" "$RUNNER_TEMP/body.md"
+          bash ./scripts/new-change-request.sh "$next" "avd/rollout-$next" "Patch $next with image $version" "$RUNNER_TEMP/body.md"

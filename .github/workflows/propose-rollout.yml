@@ -58,4 +58,4 @@ jobs:
           VERSION: ${{ steps.change.outputs.version }}
         run: |
           echo "Merging this adds hosts on image $VERSION to $ENVIRONMENT, checks them, and then drains the current ones." > "$RUNNER_TEMP/body.md"
-          ./scripts/new-change-request.sh "$ENVIRONMENT" "avd/rollout-$ENVIRONMENT" "Patch $ENVIRONMENT with image $VERSION" "$RUNNER_TEMP/body.md"
+          bash ./scripts/new-change-request.sh "$ENVIRONMENT" "avd/rollout-$ENVIRONMENT" "Patch $ENVIRONMENT with image $VERSION" "$RUNNER_TEMP/body.md"

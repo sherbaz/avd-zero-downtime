@@ -52,4 +52,4 @@ jobs:
           GH_TOKEN: ${{ secrets.AVD_BOT_TOKEN || github.token }}
         run: |
           echo "The old hosts are empty, stopped, and past the rollback window. Merging this deletes them." > "$RUNNER_TEMP/body.md"
-          ./scripts/new-change-request.sh "$ENVIRONMENT" "avd/retire-$ENVIRONMENT" "Delete old hosts in $ENVIRONMENT" "$RUNNER_TEMP/body.md"
+          bash ./scripts/new-change-request.sh "$ENVIRONMENT" "avd/retire-$ENVIRONMENT" "Delete old hosts in $ENVIRONMENT" "$RUNNER_TEMP/body.md"
