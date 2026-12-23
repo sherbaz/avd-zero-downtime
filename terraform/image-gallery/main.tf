@@ -8,22 +8,27 @@ locals {
   }, var.tags)
 }
 
-resource "azurerm_resource_group" "images" {
-  name     = var.gallery.resource_group
-  location = var.location
-  tags     = local.tags
+module "group" {
+  source = "../modules/resource-group"
+
+  name         = var.gallery.resource_group
+  use_existing = var.existing.resource_group.use
+  location     = var.location
+  tags         = local.tags
 }
 
 module "gallery" {
   source = "../modules/image-gallery"
 
-  name                 = var.gallery.name
-  resource_group_name  = azurerm_resource_group.images.name
-  location             = var.location
-  tags                 = local.tags
-  definition           = var.gallery.definition
-  publisher            = var.prefix
-  reader_principal_ids = var.gallery_reader_principal_ids
+  name                    = var.gallery.name
+  use_existing            = var.existing.gallery.use
+  resource_group_name     = module.group.name
+  location                = var.location
+  tags                    = local.tags
+  definition              = var.gallery.definition
+  use_existing_definition = var.existing.image_definition.use
+  publisher               = var.prefix
+  reader_principal_ids    = var.role_assignments.gallery_readers.create ? var.role_assignments.gallery_readers.principal_ids : []
 }
 
 output "gallery_id" {

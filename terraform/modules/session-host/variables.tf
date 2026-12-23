@@ -50,6 +50,13 @@ variable "size" {
     admin_username       = string
     time_zone            = string
     disconnected_timeout = number
+    data_disks = list(object({
+      drive_letter = string
+      size_gb      = number
+      type         = string
+      caching      = string
+      label        = string
+    }))
   })
 }
 
@@ -84,9 +91,24 @@ variable "profile_size_mb" {
   type = number
 }
 
-variable "admin_password" {
-  type      = string
-  sensitive = true
+variable "shared_drives" {
+  description = "Path of each shared drive, by drive letter."
+  type        = map(string)
+}
+
+variable "key_vault_id" {
+  description = "Where the host's administrator password is kept."
+  type        = string
+}
+
+variable "host_pool" {
+  description = "Name of the host pool. The scripts only touch machines that carry it as a tag."
+  type        = string
+}
+
+variable "login_groups" {
+  description = "Entra groups per sign-in role, when the roles are assigned on the host itself."
+  type        = map(list(string))
 }
 
 variable "registration_token" {

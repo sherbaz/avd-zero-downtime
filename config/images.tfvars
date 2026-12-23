@@ -17,10 +17,27 @@ state = {
   resource_group  = "rg-avd-tfstate"
   storage_account = "CHANGE-ME"
   container       = "tfstate-images"
+
+  # Set these to true when you made them yourself. The setup script then leaves their settings alone.
+  use_existing_resource_group  = false
+  use_existing_storage_account = false
 }
 
-# Object IDs of deploy identities in other subscriptions that create hosts from these images.
-gallery_reader_principal_ids = []
+# Use what is already there, under the names in the gallery setting of config/common.tfvars.
+existing = {
+  resource_group   = { use = false }
+  gallery          = { use = false }
+  image_definition = { use = false }
+}
+
+# Set create to false for a role that you assign yourself.
+role_assignments = {
+  # What the pipeline needs. Assigned by the setup script.
+  pipeline_identities = { create = true }
+
+  # Object IDs of deploy identities in other subscriptions that create hosts from these images.
+  gallery_readers = { create = true, principal_ids = [] }
+}
 
 image_build = {
   publisher                = "MicrosoftWindowsDesktop"

@@ -20,12 +20,9 @@ variable "tags" {
   type = map(string)
 }
 
-variable "share_name" {
-  type = string
-}
-
-variable "share_quota_gb" {
-  type = number
+variable "shares" {
+  description = "Size in GB of each share, by name."
+  type        = map(number)
 }
 
 variable "soft_delete_days" {
@@ -40,10 +37,6 @@ variable "private_networking" {
   type = bool
 }
 
-variable "virtual_network_id" {
-  type = string
-}
-
 variable "hosts_subnet_id" {
   type = string
 }
@@ -53,7 +46,7 @@ variable "endpoint_subnet_id" {
   type        = string
 }
 
-variable "users_group_object_id" {
-  description = "Empty means nobody gets access."
+variable "private_dns_zone_id" {
+  description = "Null when private networking is off."
   type        = string
 }

@@ -27,9 +27,10 @@ run "everything_on" {
       length(module.scaling_plan) == 1,
       length(module.monitoring) == 1,
       length(module.profile_storage) == 1,
-      length(azurerm_role_assignment.vm_user_login) == 1,
+      length(module.role["vm_user_login"].assigned) == 1,
+      length(module.shared_storage) == 0,
     ])
-    error_message = "Every feature is on unless it is switched off."
+    error_message = "Every feature except shared storage is on unless it is switched off."
   }
   assert {
     condition     = local.names.host_prefix == "tstf"
@@ -53,7 +54,7 @@ run "everything_off" {
       length(module.monitoring) == 0,
       length(module.profile_storage) == 0,
       module.network.private_endpoint_subnet_id == null,
-      length(azurerm_role_assignment.vm_user_login) == 0,
+      length(module.role["vm_user_login"].assigned) == 0,
     ])
     error_message = "A small environment must create none of the optional parts."
   }

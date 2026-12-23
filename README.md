@@ -13,7 +13,8 @@ Hosts are never patched in place. Each month new hosts, built from a patched ima
 | Try it cheaply, without Intune and other extras | [Set up test](docs/test.md) |
 | Set up nonprod and production, and the production approval | [Set up nonprod and production](docs/production.md) |
 | Patch the hosts, roll back, or deal with a problem | [Monthly patching](docs/patching.md) |
-| Switch a feature on or off, or change sizes | [Settings](docs/settings.md) |
+| Switch a feature on or off, change sizes, add drives | [Settings](docs/settings.md) |
+| Use an existing network, resource group or other resource, and choose role assignments | [Use what you already have](docs/existing.md) |
 
 ## The pipeline
 
@@ -55,9 +56,10 @@ Most modules get their resources from [Azure Verified Modules](https://azure.git
 | --- | --- |
 | `host-pool`, `application-group`, `workspace`, `scaling-plan` | Azure Verified Modules for AVD |
 | `network` | Verified modules for the virtual network, security group and NAT gateway |
-| `profile-storage` | Verified modules for the storage account, private endpoint and private DNS zone |
+| `file-storage`, `private-dns-zone` | Verified modules for the storage account, private endpoint and private DNS zone |
 | `monitoring` | Verified modules for Log Analytics and the data collection rule |
 | `key-vault`, `image-gallery` | Verified modules for Key Vault and Compute Gallery |
+| `resource-group`, `role-assignment` | Local code. Each is a single resource |
 | `session-host` | Local code. The verified virtual machine module resets tags on every apply, and the rollout uses a tag to mark which hosts are closed |
 
 The verified AVD modules do not support version 5 of the `azurerm` provider yet, so the code uses version 4.

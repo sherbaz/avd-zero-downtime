@@ -80,7 +80,7 @@ elif args[0] == "apply":
             generation, version = wanted()[name]
             # The worst case: AVD lets users in the moment a host registers.
             data["vms"][name] = {"registered": True, "allow": True, "sessions": 0, "running": True, "rdp": False,
-                                 "tags": {"avd-generation": generation, "avd-autoscale-exclude": "validating", "avd-image-version": version}}
+                                 "tags": {"avd-generation": generation, "avd-autoscale-exclude": "validating", "avd-image-version": version, "avd-host-pool": "hp-tst-small"}}
             event(data, "create", name)
     time.sleep(1)
 else:

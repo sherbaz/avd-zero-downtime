@@ -56,6 +56,10 @@ variable "state" {
     resource_group  = string
     storage_account = string
     container       = string
+
+    # Set these to true when you made them yourself. The setup script then leaves their settings alone.
+    use_existing_resource_group  = optional(bool, false)
+    use_existing_storage_account = optional(bool, false)
   })
 }
 
@@ -79,13 +83,14 @@ variable "allow_destroy" {
 # --- Features ----------------------------------------------------------------------------------
 
 variable "features" {
-  description = "Feature switches. A switch that is left out is on. See locals.tf for the list."
+  description = "Feature switches. A switch that is left out has the default in locals.tf."
   type        = map(bool)
   default     = {}
 
   validation {
     condition = length(setsubtract(keys(var.features), [
       "intune", "fslogix", "private_networking", "nat_gateway", "zone_redundant", "scaling_plan", "monitoring", "single_sign_on",
+      "shared_storage",
     ])) == 0
     error_message = "features contains a switch that does not exist."
   }
@@ -128,12 +133,28 @@ variable "hosts" {
     admin_username       = optional(string, "avdlocaladmin")
     time_zone            = optional(string, "UTC")
     disconnected_timeout = optional(number, 8) # hours before a disconnected session is signed out
+
+    # Extra drives on every host. They are deleted with the host, so at the latest with the next patch.
+    data_disks = optional(list(object({
+      drive_letter = string
+      size_gb      = number
+      type         = optional(string, "Premium_LRS")
+      caching      = optional(string, "ReadOnly")
+      label        = optional(string, "Data")
+    })), [])
   })
   default = {}
 
   validation {
     condition     = var.hosts.disconnected_timeout >= 1
     error_message = "hosts.disconnected_timeout must be at least 1 hour."
+  }
+
+  validation {
+    condition = alltrue([
+      for d in var.hosts.data_disks : can(regex("^[F-Z]$", d.drive_letter)) && can(regex("^[A-Za-z0-9 _-]{1,32}$", d.label)) && d.size_gb >= 4 && d.size_gb <= 32767
+    ]) && length(distinct(var.hosts.data_disks[*].drive_letter)) == length(var.hosts.data_disks)
+    error_message = "Every disk in hosts.data_disks needs its own drive_letter from F to Z, a size_gb from 4 to 32767, and a label of letters, digits, spaces, - or _."
   }
 }
 
@@ -171,8 +192,36 @@ variable "profiles" {
     profile_size_mb      = optional(number, 30000)
     soft_delete_days     = optional(number, 14)
     storage_account_name = optional(string, "")
+    share_name           = optional(string, "profiles")
   })
   default = {}
+}
+
+variable "shared_storage" {
+  description = "File shares for data that must outlast the hosts. Used when the shared_storage feature is on. The key is the name of the share."
+  type = object({
+    storage_account_name = optional(string, "")
+    soft_delete_days     = optional(number, 14)
+    shares = optional(map(object({
+      drive_letter = string
+      quota_gb     = optional(number, 100)
+    })), { shared = { drive_letter = "S" } })
+  })
+  default = {}
+
+  validation {
+    condition = alltrue([
+      for name, s in var.shared_storage.shares : can(regex("^[a-z0-9]([a-z0-9]|-[a-z0-9]){2,62}$", name)) && can(regex("^[F-Z]$", s.drive_letter)) && s.quota_gb >= 100
+    ])
+    error_message = "A share needs a name of 3 to 63 lowercase letters, digits and hyphens, a drive_letter from F to Z, and a quota_gb of at least 100."
+  }
+
+  validation {
+    condition = length(distinct(concat([for s in values(var.shared_storage.shares) : s.drive_letter], var.hosts.data_disks[*].drive_letter))) == (
+      length(var.shared_storage.shares) + length(var.hosts.data_disks)
+    )
+    error_message = "Every share and every data disk needs its own drive letter."
+  }
 }
 
 variable "scaling" {
@@ -189,6 +238,100 @@ variable "scaling" {
     ramp_down_wait_minutes = optional(number, 30)
   })
   default = {}
+}
+
+# --- Existing resources ------------------------------------------------------------------------
+
+variable "existing" {
+  description = "Resources that are already there. With use = true the code uses the resource and never changes or deletes it. Otherwise it creates its own."
+  type = object({
+    # By name, in the environment's own subscription.
+    platform_resource_group = optional(object({ use = optional(bool, false), name = optional(string, "") }), {})
+    avd_resource_group      = optional(object({ use = optional(bool, false), name = optional(string, "") }), {})
+    hosts_resource_group    = optional(object({ use = optional(bool, false), name = optional(string, "") }), {})
+
+    virtual_network         = optional(object({ use = optional(bool, false), id = optional(string, "") }), {})
+    hosts_subnet            = optional(object({ use = optional(bool, false), name = optional(string, "") }), {})
+    private_endpoint_subnet = optional(object({ use = optional(bool, false), name = optional(string, "") }), {})
+    network_security_group  = optional(object({ use = optional(bool, false), id = optional(string, "") }), {})
+    nat_gateway             = optional(object({ use = optional(bool, false), id = optional(string, "") }), {})
+    route_table             = optional(object({ use = optional(bool, false), id = optional(string, "") }), {})
+    private_dns_zone        = optional(object({ use = optional(bool, false), id = optional(string, "") }), {})
+
+    log_analytics_workspace = optional(object({ use = optional(bool, false), id = optional(string, "") }), {})
+    key_vault               = optional(object({ use = optional(bool, false), id = optional(string, "") }), {})
+    profile_storage         = optional(object({ use = optional(bool, false), id = optional(string, "") }), {})
+    shared_storage          = optional(object({ use = optional(bool, false), id = optional(string, "") }), {})
+    avd_workspace           = optional(object({ use = optional(bool, false), id = optional(string, "") }), {})
+  })
+  default = {}
+
+  validation {
+    condition = alltrue([
+      for item in ["platform_resource_group", "avd_resource_group", "hosts_resource_group", "hosts_subnet", "private_endpoint_subnet"] :
+      !var.existing[item].use || var.existing[item].name != ""
+    ])
+    error_message = "An existing resource group or subnet with use = true needs a name."
+  }
+
+  validation {
+    condition = alltrue([
+      for item, type in {
+        virtual_network         = "Microsoft.Network/virtualNetworks"
+        network_security_group  = "Microsoft.Network/networkSecurityGroups"
+        nat_gateway             = "Microsoft.Network/natGateways"
+        route_table             = "Microsoft.Network/routeTables"
+        private_dns_zone        = "Microsoft.Network/privateDnsZones"
+        log_analytics_workspace = "Microsoft.OperationalInsights/workspaces"
+        key_vault               = "Microsoft.KeyVault/vaults"
+        profile_storage         = "Microsoft.Storage/storageAccounts"
+        shared_storage          = "Microsoft.Storage/storageAccounts"
+        avd_workspace           = "Microsoft.DesktopVirtualization/workspaces"
+      } : !var.existing[item].use || can(regex("^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[^/]+/providers/${type}/[^/]+$", var.existing[item].id))
+    ])
+    error_message = "An existing resource with use = true needs its full resource ID, of the right type and with the same upper and lower case as in the portal. Open the resource there and choose JSON View."
+  }
+
+  validation {
+    condition     = var.existing.virtual_network.use || !(var.existing.hosts_subnet.use || var.existing.private_endpoint_subnet.use)
+    error_message = "An existing subnet is looked up in existing.virtual_network, so that one must be in use too."
+  }
+
+  validation {
+    condition     = !var.existing.hosts_subnet.use || !(var.existing.network_security_group.use || var.existing.nat_gateway.use || var.existing.route_table.use)
+    error_message = "An existing hosts subnet keeps its own security group, NAT gateway and route table. Set use = false for those three."
+  }
+}
+
+# --- Role assignments --------------------------------------------------------------------------
+
+variable "role_assignments" {
+  description = "Which roles the code assigns, and to which Entra groups. With create = false it leaves the role to you. The roles for users go to users_group_object_id unless group_ids is filled in."
+  type = object({
+    # What the pipeline and AVD itself need. Assigned by the setup script.
+    pipeline_identities = optional(object({ create = optional(bool, true) }), {})
+
+    desktop_users        = optional(object({ create = optional(bool, true), group_ids = optional(list(string), []) }), {})
+    vm_user_login        = optional(object({ create = optional(bool, true), group_ids = optional(list(string), []) }), {})
+    profile_users        = optional(object({ create = optional(bool, true), group_ids = optional(list(string), []) }), {})
+    shared_storage_users = optional(object({ create = optional(bool, true), group_ids = optional(list(string), []) }), {})
+
+    vm_admin_login        = optional(object({ create = optional(bool, true), group_ids = optional(list(string), []) }), {})
+    profile_admins        = optional(object({ create = optional(bool, true), group_ids = optional(list(string), []) }), {})
+    shared_storage_admins = optional(object({ create = optional(bool, true), group_ids = optional(list(string), []) }), {})
+    session_operators     = optional(object({ create = optional(bool, true), group_ids = optional(list(string), []) }), {})
+    password_readers      = optional(object({ create = optional(bool, true), group_ids = optional(list(string), []) }), {})
+  })
+  default = {}
+
+  validation {
+    condition = alltrue(flatten([
+      for name, role in var.role_assignments : [
+        for id in try(role.group_ids, []) : can(regex("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", lower(id)))
+      ]
+    ]))
+    error_message = "group_ids must hold object IDs of Entra groups."
+  }
 }
 
 # --- Patching ----------------------------------------------------------------------------------

@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory)] [string] $RegistrationToken,
     [string] $ProfileSharePath = 'none',
     [string] $ProfileSizeMB = '30000',
-    [string] $DisconnectedTimeoutHours = '8'
+    [string] $DisconnectedTimeoutHours = '8',
+    [string] $DataDisks = 'none',
+    [string] $SharedDrives = 'none'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +26,24 @@ function Install-Msi {
     $arguments = @('/i', "`"$Path`"", '/quiet', '/norestart') + $Properties
     $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -Wait -PassThru
     if ($process.ExitCode -notin 0, 3010) { throw "Installing $Path failed with exit code $($process.ExitCode)." }
+}
+
+function Initialize-DataDisk {
+    # Finds an empty disk by its size. Empty disks of the same size are interchangeable, so any of them will do.
+    param([string] $Letter, [int] $SizeGB, [string] $Label)
+    for ($i = 1; ; $i++) {
+        Update-HostStorageCache
+        $disk = Get-Disk | Where-Object { $_.PartitionStyle -eq 'RAW' -and $_.Size -eq $SizeGB * 1GB -and $_.FriendlyName -notmatch 'Direct Disk' } |
+            Sort-Object Number | Select-Object -First 1
+        if ($disk) { break }
+        if ($i -ge 12) { throw "No empty disk of $SizeGB GB was found for drive ${Letter}:." }
+        Start-Sleep -Seconds 10
+    }
+    if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
+    if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false }
+    Initialize-Disk -Number $disk.Number -PartitionStyle GPT
+    New-Partition -DiskNumber $disk.Number -UseMaximumSize -DriveLetter $Letter | Out-Null
+    Format-Volume -DriveLetter $Letter -FileSystem NTFS -NewFileSystemLabel $Label -Confirm:$false | Out-Null
 }
 
 try {
@@ -56,7 +76,24 @@ try {
         Set-RegistryValue 'HKLM:\SOFTWARE\Policies\Microsoft\AzureADAccount' 'LoadCredKeyFromProfile' 1
     }
 
-    # 5. Install the AVD agent. The pipeline image carries the installers; other images download them.
+    # 5. Extra drives, and shared drives that every user gets at sign-in.
+    if ($DataDisks -ne 'none') {
+        foreach ($item in $DataDisks -split ';') {
+            $letter, $sizeGB, $label = $item -split '=', 3
+            Initialize-DataDisk $letter ([int]$sizeGB) $label
+        }
+    }
+    if ($SharedDrives -ne 'none') {
+        Set-RegistryValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\Kerberos\Parameters' 'CloudKerberosTicketRetrievalEnabled' 1
+        foreach ($item in $SharedDrives -split ';') {
+            $letter, $share = $item -split '=', 2
+            $command = "net.exe use ${letter}: `"$share`" /persistent:no"
+            Set-RegistryValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' "AvdSharedDrive$letter" $command 'String'
+        }
+        Set-RegistryValue $marker 'SharedDrives' $SharedDrives 'String'
+    }
+
+    # 6. Install the AVD agent. The pipeline image carries the installers; other images download them.
     $folder = 'C:\AVD'
     New-Item -Path $folder -ItemType Directory -Force | Out-Null
     $agent = Join-Path $folder 'AvdAgent.msi'

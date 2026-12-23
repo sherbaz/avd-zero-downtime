@@ -1,5 +1,5 @@
-# FSLogix profiles. They live outside the hosts, which is what makes hosts replaceable.
-# The account, private endpoint and DNS zone come from Azure Verified Modules.
+# File shares outside the hosts, for FSLogix profiles and for shared data. This is what makes hosts replaceable.
+# The account and the private endpoint come from Azure Verified Modules.
 
 module "account" {
   source  = "Azure/avm-res-storage-storageaccount/azurerm"
@@ -43,35 +43,11 @@ module "account" {
   }
 
   shares = {
-    profiles = {
-      name             = var.share_name
-      quota            = var.share_quota_gb
+    for name, quota_gb in var.shares : name => {
+      name             = name
+      quota            = quota_gb
       enabled_protocol = "SMB"
     }
-  }
-}
-
-resource "azurerm_role_assignment" "users" {
-  count = var.users_group_object_id == "" ? 0 : 1
-
-  scope                = module.account.resource_id
-  role_definition_name = "Storage File Data SMB Share Contributor"
-  principal_id         = var.users_group_object_id
-  principal_type       = "Group"
-}
-
-module "dns_zone" {
-  source  = "Azure/avm-res-network-privatednszone/azurerm"
-  version = "0.6.0"
-  count   = var.private_networking ? 1 : 0
-
-  domain_name      = "privatelink.file.core.windows.net"
-  parent_id        = var.resource_group_id
-  tags             = var.tags
-  enable_telemetry = false
-
-  virtual_network_links = {
-    hosts = { name = "link-hosts", virtual_network_id = var.virtual_network_id }
   }
 }
 
@@ -90,6 +66,6 @@ module "private_endpoint" {
   private_service_connection_name = "files"
   subresource_names               = ["file"]
   private_dns_zone_group_name     = "files"
-  private_dns_zone_resource_ids   = [module.dns_zone[0].resource_id]
+  private_dns_zone_resource_ids   = [var.private_dns_zone_id]
   enable_telemetry                = false
 }

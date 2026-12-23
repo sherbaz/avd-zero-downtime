@@ -17,6 +17,10 @@ state = {
   resource_group  = "rg-avd-tfstate"
   storage_account = "CHANGE-ME"
   container       = "tfstate-nonprod"
+
+  # Set these to true when you made them yourself. The setup script then leaves their settings alone.
+  use_existing_resource_group  = false
+  use_existing_storage_account = false
 }
 
 # Object ID of the Entra group whose members get a desktop. Empty means nobody is assigned.
@@ -33,6 +37,7 @@ features = {
   scaling_plan       = true
   monitoring         = true
   single_sign_on     = true
+  shared_storage     = false
 }
 
 network = {
@@ -41,6 +46,49 @@ network = {
   private_endpoint_subnet = "10.60.10.0/27"
   dns_servers             = []
   hub_vnet_id             = ""
+}
+
+# Use what is already there. With use = true the code uses it, and never changes or deletes it. With use = false it
+# creates its own. Decide before the first deployment. docs/existing.md says what each one needs.
+existing = {
+  # By name, in this environment's subscription.
+  platform_resource_group = { use = false, name = "" }
+  avd_resource_group      = { use = false, name = "" }
+  hosts_resource_group    = { use = false, name = "" }
+
+  # Subnets by name, in the existing virtual network. Everything else by resource ID.
+  virtual_network         = { use = false, id = "" }
+  hosts_subnet            = { use = false, name = "" }
+  private_endpoint_subnet = { use = false, name = "" }
+  network_security_group  = { use = false, id = "" }
+  nat_gateway             = { use = false, id = "" }
+  route_table             = { use = false, id = "" }
+  private_dns_zone        = { use = false, id = "" }
+
+  log_analytics_workspace = { use = false, id = "" }
+  key_vault               = { use = false, id = "" }
+  profile_storage         = { use = false, id = "" }
+  shared_storage          = { use = false, id = "" }
+  avd_workspace           = { use = false, id = "" }
+}
+
+# Set create to false for a role that you assign yourself. group_ids are object IDs of Entra groups.
+role_assignments = {
+  # What the pipeline and AVD itself need. Assigned by the setup script.
+  pipeline_identities = { create = true }
+
+  # For users. Empty group_ids means the group in users_group_object_id.
+  desktop_users        = { create = true, group_ids = [] }
+  vm_user_login        = { create = true, group_ids = [] }
+  profile_users        = { create = true, group_ids = [] }
+  shared_storage_users = { create = true, group_ids = [] }
+
+  # For administrators. Empty group_ids means nobody.
+  vm_admin_login        = { create = true, group_ids = [] }
+  profile_admins        = { create = true, group_ids = [] }
+  shared_storage_admins = { create = true, group_ids = [] }
+  session_operators     = { create = true, group_ids = [] }
+  password_readers      = { create = true, group_ids = [] }
 }
 
 # Images built by the Image build workflow, from the gallery in config/common.tfvars.
@@ -55,6 +103,19 @@ hosts = {
   os_disk_size_gb      = 128
   time_zone            = "AUS Eastern Standard Time"
   disconnected_timeout = 8
+
+  # Extra drives on every host, such as { drive_letter = "F", size_gb = 128, label = "Apps" }.
+  # They are deleted with the host, so at the latest with the next patch. Use shared_storage for data that must stay.
+  data_disks = []
+}
+
+# File shares for data that must outlast the hosts, when the shared_storage feature is on. Every user gets them as
+# drives. The key is the name of the share.
+shared_storage = {
+  soft_delete_days = 14
+  shares = {
+    shared = { drive_letter = "S", quota_gb = 100 }
+  }
 }
 
 profiles = {

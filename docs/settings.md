@@ -6,7 +6,7 @@ To plan by hand, use the same script as the pipeline: `./scripts/New-Environment
 
 ## Feature switches
 
-Set these to `true` or `false` under `features`. They are all on in nonprod and production, and all off in test.
+Set these to `true` or `false` under `features`. In test they are all off. In nonprod and production they are all on, except `shared_storage`.
 
 | Switch | When off | Needs, when on |
 | --- | --- | --- |
@@ -18,6 +18,7 @@ Set these to `true` or `false` under `features`. They are all on in nonprod and 
 | `scaling_plan` | Hosts stay on | The power permission, granted by the setup script |
 | `monitoring` | No logs, and the log check is skipped | Nothing |
 | `single_sign_on` | Users enter their password a second time | The single sign-on step in the same guide |
+| `shared_storage` | No shared drives | The profile storage steps 1 to 3 in the same guide, for this storage account too |
 
 After you turn `intune` on, run the setup script again to grant the extra permissions.
 
@@ -29,6 +30,9 @@ These checks always run, whatever the switches say: VM extensions, patch level, 
 | --- | --- |
 | `image.source` | `gallery` for images from the Image build workflow, `marketplace` for a Microsoft image |
 | `hosts.vm_size`, `hosts.max_sessions` | Size of a host, and users per host |
+| `hosts.data_disks` | Extra drives on every host. See below |
+| `shared_storage.shares` | Shared drives. See below |
+| `existing.*`, `role_assignments.*` | See [Use what you already have](existing.md) |
 | `hosts.disconnected_timeout` | Hours before a disconnected session is signed out |
 | `rollout.validation_timeout_minutes` | How long new hosts may take to pass |
 | `rollout.canary_watch_minutes` | How long the first new host is watched |
@@ -43,6 +47,36 @@ These checks always run, whatever the switches say: VM extensions, patch level, 
 | `profiles.*` | Size of the profile share and of one profile |
 | `allow_destroy` | Whether the Destroy workflow may delete the environment |
 
+## Extra drives and shared storage
+
+| | `hosts.data_disks` | `shared_storage` |
+| --- | --- | --- |
+| Where the data is | On a disk of one host | In a storage account outside the hosts |
+| Who sees it | Everyone on that host | Everyone, on every host |
+| When a host is replaced | **Deleted with the host, so at least every month** | Stays |
+| Use it for | Caches and temporary files | Files that people work with |
+
+**Data disks.** Add a line per drive to `hosts.data_disks`:
+
+```hcl
+data_disks = [
+  { drive_letter = "F", size_gb = 128, label = "Cache" },
+  { drive_letter = "G", size_gb = 256, type = "StandardSSD_LRS", label = "Scratch" },
+]
+```
+
+**Shared storage.** Set `shared_storage = true` under `features`, and name the shares in the `shared_storage` block. New hosts connect each share as a drive when a user signs in. Every member of the users group can read and change the files, unless you set folder permissions on the share. Deleted shares can be restored for 14 days, but there is no backup.
+
+Drive letters go from F to Z, and each one can be used once. Azure limits the number of data disks by VM size.
+
+A change to disks, shares, VM size or subnet applies to new hosts only. Hosts that are already there stay as they are, so run **Propose rollout** afterwards.
+
+## Host administrator passwords
+
+Each host has its own local administrator password. It is stored in the environment's Key Vault before the host is created, as `<host name>-admin-password`. When the host is deleted, the secret gets a new, disabled version without the password.
+
+To let a group read the passwords, add it to `password_readers` under `role_assignments`. The user name is in `hosts.admin_username`, and is `avdlocaladmin` by default.
+
 ## Secrets
 
-GitHub stores no Azure password. The hosts' local administrator password is in Terraform state and in the environment's Key Vault. State is protected by Entra ID, and each environment has its own container. The identity that plans pull requests can read that state, so let only trusted people push branches.
+GitHub stores no Azure password. Terraform state also contains the hosts' administrator passwords. State is protected by Entra ID, and each environment has its own container. The identity that plans pull requests can read that state, so let only trusted people push branches.

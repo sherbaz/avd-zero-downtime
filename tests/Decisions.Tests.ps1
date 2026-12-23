@@ -23,6 +23,10 @@ Describe 'Plan safety' {
     It 'allows deleting an empty, closed host' {
         Get-UnsafeChanges -Plan (New-TestPlan $address $type delete) -SessionHosts (New-TestHost -State retired) | Should -BeNullOrEmpty
     }
+    It 'allows changing who may sign in to an open host' {
+        $login = 'module.host["h1"].module.login["Virtual Machine User Login"].azurerm_role_assignment.group["g"]'
+        Get-UnsafeChanges -Plan (New-TestPlan $login 'azurerm_role_assignment' delete) -SessionHosts (New-TestHost -State open -Allow $true) | Should -BeNullOrEmpty
+    }
     It 'allows creating hosts' {
         Get-UnsafeChanges -Plan (New-TestPlan $address $type create) | Should -BeNullOrEmpty
     }

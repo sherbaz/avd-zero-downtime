@@ -1,3 +1,8 @@
+variable "existing_id" {
+  description = "Resource ID of a workspace that is already there. Null creates one."
+  type        = string
+}
+
 variable "name" {
   type = string
 }

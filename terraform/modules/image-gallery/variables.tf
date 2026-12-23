@@ -25,3 +25,13 @@ variable "publisher" {
 variable "reader_principal_ids" {
   type = list(string)
 }
+
+variable "use_existing" {
+  description = "True when the gallery is already there."
+  type        = bool
+}
+
+variable "use_existing_definition" {
+  description = "True when the image definition is already there."
+  type        = bool
+}

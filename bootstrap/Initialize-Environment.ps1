@@ -72,6 +72,7 @@ function Set-Approver {
 
 function Grant-Role {
     param([string] $PrincipalId, [string] $Role, [string] $Scope, [string[]] $Extra = @())
+    if (-not $assignRoles) { $leftToYou.Add("$Role | object ID $PrincipalId | $Scope"); return }
     $existing = Invoke-Az @('role', 'assignment', 'list', '--assignee', $PrincipalId, '--role', $Role, '--scope', $Scope, '--query', '[].id', '--output', 'tsv')
     if ($existing) { return }
     # New identities take a moment to appear, so try for up to two minutes.
@@ -85,6 +86,10 @@ function Grant-Role {
     }
 }
 
+# With create = false, the script lists the roles at the end instead of assigning them.
+$assignRoles = $settings.RoleAssignments.pipeline_identities.create
+$leftToYou = [Collections.Generic.List[string]]::new()
+
 $null = Invoke-Az @('account', 'set', '--subscription', $SubscriptionId)
 $tenantId = (Invoke-Az @('account', 'show', '--query', 'tenantId', '--output', 'tsv')).Trim()
 $subscriptionScope = "/subscriptions/$SubscriptionId"
@@ -97,17 +102,22 @@ foreach ($name in 'Compute', 'DesktopVirtualization', 'Insights', 'KeyVault', 'M
 Write-Host '2. Storage for Terraform state'
 $stateGroup = $settings.State.resource_group
 $account = $settings.State.storage_account
-$null = Invoke-Az @('group', 'create', '--name', $stateGroup, '--location', $settings.Location, '--output', 'none')
+if ($settings.State.use_existing_storage_account -and $account -eq 'CHANGE-ME') { throw "Fill in storage_account under state in config/$Environment.tfvars first, because use_existing_storage_account is true." }
+if (-not $settings.State.use_existing_resource_group) {
+    $null = Invoke-Az @('group', 'create', '--name', $stateGroup, '--location', $settings.Location, '--output', 'none')
+}
 if ($account -eq 'CHANGE-ME') {
     $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("$SubscriptionId/$stateGroup"))).ToLower()
     $account = "stavdtf$($hash.Substring(0, 12))"
     Set-ConfigValue 'storage_account' "`"$account`""
 }
-$null = Invoke-Az @('storage', 'account', 'create', '--name', $account, '--resource-group', $stateGroup, '--location', $settings.Location,
-    '--sku', 'Standard_ZRS', '--kind', 'StorageV2', '--min-tls-version', 'TLS1_2', '--allow-blob-public-access', 'false',
-    '--allow-shared-key-access', 'false', '--output', 'none')
-$null = Invoke-Az @('storage', 'account', 'blob-service-properties', 'update', '--account-name', $account, '--resource-group', $stateGroup,
-    '--enable-versioning', 'true', '--enable-delete-retention', 'true', '--delete-retention-days', '30', '--output', 'none')
+if (-not $settings.State.use_existing_storage_account) {
+    $null = Invoke-Az @('storage', 'account', 'create', '--name', $account, '--resource-group', $stateGroup, '--location', $settings.Location,
+        '--sku', 'Standard_ZRS', '--kind', 'StorageV2', '--min-tls-version', 'TLS1_2', '--allow-blob-public-access', 'false',
+        '--allow-shared-key-access', 'false', '--output', 'none')
+    $null = Invoke-Az @('storage', 'account', 'blob-service-properties', 'update', '--account-name', $account, '--resource-group', $stateGroup,
+        '--enable-versioning', 'true', '--enable-delete-retention', 'true', '--delete-retention-days', '30', '--output', 'none')
+}
 $null = Invoke-Az @('storage', 'container-rm', 'create', '--name', $settings.State.container, '--storage-account', $account, '--resource-group', $stateGroup, '--output', 'none')
 $containerScope = "$subscriptionScope/resourceGroups/$stateGroup/providers/Microsoft.Storage/storageAccounts/$account/blobServices/default/containers/$($settings.State.container)"
 
@@ -138,12 +148,23 @@ $deploy = New-PipelineIdentity "id-avd-$Environment-deploy" @($Environment, "$En
 Write-Host '4. Azure permissions'
 Grant-Role $deploy.principalId 'Contributor' $subscriptionScope
 Grant-Role $deploy.principalId 'Storage Blob Data Contributor' $containerScope
-# May assign only the four roles that Terraform uses, so the pipeline cannot make anyone an administrator.
-$allowed = '1d18fff3-a72a-46b5-b4a9-0b38a3cd7e63', 'fb879df8-f326-4884-b1cf-06f3ad86be52', '0c867c2a-1d8c-454a-a3db-ab2ea1bdc8bb', 'acdd72a7-3385-48ef-bd42-f606fba81ae7'
-$list = $allowed -join ', '
+# May assign only the roles that Terraform uses, so the pipeline cannot make anyone an owner of the subscription.
+$allowed = [ordered]@{
+    'Desktop Virtualization User' = '1d18fff3-a72a-46b5-b4a9-0b38a3cd7e63'
+    'Desktop Virtualization User Session Operator' = 'ea4bfff8-7fb4-485a-aadd-d4129a0ffaa6'
+    'Virtual Machine User Login' = 'fb879df8-f326-4884-b1cf-06f3ad86be52'
+    'Virtual Machine Administrator Login' = '1c0163c0-47e6-4577-8991-ea5c82e286e4'
+    'Storage File Data SMB Share Contributor' = '0c867c2a-1d8c-454a-a3db-ab2ea1bdc8bb'
+    'Storage File Data SMB Share Elevated Contributor' = 'a7264617-510b-434b-a828-9731dc254ea7'
+    'Key Vault Secrets User' = '4633458b-17de-408a-b874-0445c86b69e6'
+    'Reader' = 'acdd72a7-3385-48ef-bd42-f606fba81ae7'
+}
+$list = $allowed.Values -join ', '
 $condition = "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$list}))" +
     " AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$list}))"
-Grant-Role $deploy.principalId 'Role Based Access Control Administrator' $subscriptionScope @('--condition', $condition, '--condition-version', '2.0')
+# Not needed when the tfvars file leaves every role to you.
+$terraformAssigns = $settings.RoleAssignments.GetEnumerator() | Where-Object { $_.Key -ne 'pipeline_identities' -and $_.Value.create }
+if ($terraformAssigns) { Grant-Role $deploy.principalId 'Role Based Access Control Administrator' $subscriptionScope @('--condition', $condition, '--condition-version', '2.0') }
 
 # Reads only. Pull requests plan with it, without refreshing from Azure.
 $plan = New-PipelineIdentity "id-avd-$Environment-plan" @("$Environment-plan")
@@ -164,6 +185,7 @@ if (-not $gallery) {
         foreach ($name in 'DeviceManagementManagedDevices.ReadWrite.All', 'DeviceManagementConfiguration.Read.All', 'Device.ReadWrite.All') {
             $role = $graphApp.appRoles | Where-Object value -EQ $name
             if ($granted.appRoleId -contains $role.id) { continue }
+            if (-not $assignRoles) { $leftToYou.Add("Microsoft Graph: $name | object ID $($deploy.principalId)"); continue }
             $null = Invoke-Rest -Method POST -Uri "$graph/v1.0/servicePrincipals/$($deploy.principalId)/appRoleAssignments" -Resource $graph -Body @{
                 principalId = $deploy.principalId; resourceId = $graphApp.id; appRoleId = $role.id
             }
@@ -184,3 +206,9 @@ Set-ConfigValue 'enabled' 'true'
 Write-Host ''
 Write-Host "Done. Commit the change to config/$Environment.tfvars. The pipeline deploys $Environment once it is on the main branch."
 Write-Host "Object ID of the deploy identity: $($deploy.principalId)"
+if ($leftToYou.Count) {
+    Write-Host ''
+    Write-Host 'Assign these before the first deployment, because role_assignments.pipeline_identities.create is false:'
+    $leftToYou | ForEach-Object { Write-Host "  $_" }
+    if ($terraformAssigns) { Write-Host "  Limit 'Role Based Access Control Administrator' to these roles: $($allowed.Keys -join ', ')." }
+}

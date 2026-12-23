@@ -1,3 +1,3 @@
 output "id" {
-  value = module.gallery.resource_id
+  value = local.gallery_id
 }

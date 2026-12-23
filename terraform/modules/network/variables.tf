@@ -28,7 +28,7 @@ variable "hosts_subnet" {
 }
 
 variable "private_endpoint_subnet" {
-  description = "Null when private networking is off."
+  description = "Null when no private endpoint is needed."
   type        = string
 }
 
@@ -47,6 +47,18 @@ variable "nat_gateway" {
 }
 
 variable "storage_service_endpoint" {
-  description = "Lets the hosts reach profile storage when private networking is off."
+  description = "Lets the hosts reach the file shares when private networking is off."
   type        = bool
+}
+
+variable "existing" {
+  description = "Network resources that are already there. See the variable with this name in ../../infrastructure."
+  type = object({
+    virtual_network         = object({ use = bool, id = string })
+    hosts_subnet            = object({ use = bool, name = string })
+    private_endpoint_subnet = object({ use = bool, name = string })
+    network_security_group  = object({ use = bool, id = string })
+    nat_gateway             = object({ use = bool, id = string })
+    route_table             = object({ use = bool, id = string })
+  })
 }

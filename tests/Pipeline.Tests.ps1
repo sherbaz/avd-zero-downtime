@@ -97,7 +97,7 @@ Describe 'Order of the pipeline' {
 Describe 'The setup script' {
     BeforeAll {
         $setup = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repo 'bootstrap/Initialize-Environment.ps1'), [ref]$null, [ref]$null)
-        $names = 'Invoke-Gh', 'Set-GitHubEnvironment', 'Set-Approver', 'Set-ConfigValue'
+        $names = 'Invoke-Gh', 'Set-GitHubEnvironment', 'Set-Approver', 'Set-ConfigValue', 'Grant-Role'
         $setup.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names }, $true) |
             ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
         $Repository = 'contoso/avd'
@@ -118,6 +118,19 @@ Describe 'The setup script' {
         $body.reviewers.id | Should -Be @(11, 22)
         $body.deployment_branch_policy.custom_branch_policies | Should -BeTrue
         $calls.Line | Should -Contain 'api --method POST repos/contoso/avd/environments/prod-approval/deployment-branch-policies -f name=main -f type=branch'
+    }
+    It 'lists the roles instead of assigning them when asked to' {
+        function Invoke-Az { throw 'Nothing may be assigned.' }
+        $assignRoles = $false
+        $leftToYou = [Collections.Generic.List[string]]::new()
+        Grant-Role 'id-1' 'Contributor' '/subscriptions/x'
+        $leftToYou | Should -Be 'Contributor | object ID id-1 | /subscriptions/x'
+    }
+    It 'may assign every role that Terraform assigns, and no other' {
+        $script = Get-Content (Join-Path $repo 'bootstrap/Initialize-Environment.ps1') -Raw
+        $allowed = [regex]::Matches($script, "(?m)^    '([^']+)' = '[0-9a-f-]{36}'") | ForEach-Object { $_.Groups[1].Value }
+        $used = @([regex]::Matches((Get-Content (Join-Path $repo 'terraform/infrastructure/main.tf') -Raw), 'role = "([^"]+)"') | ForEach-Object { $_.Groups[1].Value }) + 'Reader'
+        $allowed | Sort-Object | Should -Be @($used | Sort-Object -Unique)
     }
     It 'lets pull requests use the read-only environment' {
         Set-GitHubEnvironment 'prod-plan' -AnyBranch
