@@ -28,4 +28,4 @@ jobs:
         run: ./scripts/Undo-Rollout.ps1 -Environment $env:ENVIRONMENT
       - run: |
           echo "Merging this starts, checks and opens the previous hosts, and then drains the new ones. Users stay signed in." > "$RUNNER_TEMP/body.md"
-          ./scripts/new-change-request.sh "$ENVIRONMENT" "avd/rollback-$ENVIRONMENT" "Roll back $ENVIRONMENT" "$RUNNER_TEMP/body.md"
+          bash ./scripts/new-change-request.sh "$ENVIRONMENT" "avd/rollback-$ENVIRONMENT" "Roll back $ENVIRONMENT" "$RUNNER_TEMP/body.md"

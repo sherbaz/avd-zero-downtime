@@ -2,6 +2,8 @@
 BeforeAll {
     $repo = Split-Path $PSScriptRoot -Parent
     $savedPath = $env:PATH
+    # Git on Windows does not keep the executable flag.
+    if (-not $IsWindows) { chmod +x (Join-Path $PSScriptRoot 'fakes/az') (Join-Path $PSScriptRoot 'fakes/terraform') }
     $env:PATH = (Join-Path $PSScriptRoot 'fakes') + [IO.Path]::PathSeparator + $env:PATH
 
     function Reset-World {
