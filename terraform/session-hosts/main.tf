@@ -60,29 +60,6 @@ resource "terraform_data" "rollout_is_valid" {
   }
 }
 
-resource "random_password" "local_admin" {
-  length           = 24
-  min_lower        = 2
-  min_upper        = 2
-  min_numeric      = 2
-  min_special      = 2
-  override_special = "!#%*-_=+"
-}
-
-# Break-glass copy of the password. Written through Azure Resource Manager, so the pipeline needs no
-# data-plane access to the vault. An action, not a resource: Resource Manager can write secrets but not delete them.
-resource "azapi_resource_action" "local_admin_password" {
-  type        = "Microsoft.KeyVault/vaults/secrets@2023-07-01"
-  resource_id = "${local.infrastructure.key_vault_id}/secrets/local-admin-password"
-  method      = "PUT"
-
-  sensitive_body = {
-    properties = {
-      value = random_password.local_admin.result
-    }
-  }
-}
-
 module "host" {
   source   = "../modules/session-host"
   for_each = local.hosts
@@ -94,6 +71,7 @@ module "host" {
   location            = var.location
   tags                = local.tags
   exclusion_tag       = local.names.exclusion_tag
+  host_pool           = local.names.host_pool
   subnet_id           = local.infrastructure.hosts_subnet_id
   size                = var.hosts
 
@@ -108,8 +86,15 @@ module "host" {
   data_collection_rule_id = local.infrastructure.data_collection_rule_id
   profile_share_path      = local.infrastructure.profile_share_path
   profile_size_mb         = var.profiles.profile_size_mb
-  admin_password          = random_password.local_admin.result
+  shared_drives           = local.infrastructure.shared_drives
+  key_vault_id            = local.infrastructure.key_vault_id
   registration_token      = var.registration_token
+
+  # In a group with other machines, these roles must reach only the session hosts.
+  login_groups = var.existing.hosts_resource_group.use ? {
+    "Virtual Machine User Login"          = local.role_groups.vm_user_login
+    "Virtual Machine Administrator Login" = local.role_groups.vm_admin_login
+  } : {}
 
   depends_on = [terraform_data.rollout_is_valid]
 }

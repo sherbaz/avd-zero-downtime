@@ -4,7 +4,7 @@ Do this after test has passed. Nonprod and production have every feature on, and
 
 ## 1. One-time setup
 
-1. Fill in `config/images.tfvars`, `config/nonprod.tfvars` and `config/prod.tfvars`: network ranges, and the object ID of the Entra group whose members get a desktop. In `config/prod.tfvars`, also list who approves production in `approvers`, as GitHub users (`"alex"`) or teams (`"contoso/avd-approvers"`). They need read access to the repository.
+1. Fill in `config/images.tfvars`, `config/nonprod.tfvars` and `config/prod.tfvars`: network ranges, and the object ID of the Entra group whose members get a desktop. To use a network, resource group or other resource that you already have, see [Use what you already have](existing.md). In `config/prod.tfvars`, also list who approves production in `approvers`, as GitHub users (`"alex"`) or teams (`"contoso/avd-approvers"`). They need read access to the repository.
 2. Run the setup for each. You need to be an administrator of the repository. For `nonprod` and `prod` you also need to be able to grant Microsoft Graph permissions, which are used for the Intune checks and for deleting the records of old hosts.
 
    ```powershell
@@ -20,7 +20,7 @@ Do this after test has passed. Nonprod and production have every feature on, and
    | Has switched on its own issuer | `https://token.actions.githubusercontent.com/<enterprise>` |
    | Has its data on `<name>.ghe.com` | `https://token.actions.<name>.ghe.com` |
 
-3. If the gallery is in another subscription, set `gallery.subscription_id` in `config/common.tfvars`, and list the object IDs of the deploy identities in `gallery_reader_principal_ids` in `config/images.tfvars`. The setup prints those IDs.
+3. If the gallery is in another subscription, set `gallery.subscription_id` in `config/common.tfvars`, and list the object IDs of the deploy identities in `role_assignments.gallery_readers` in `config/images.tfvars`. The setup prints those IDs.
 4. Commit the changes in `config` and push them. The pipeline creates the gallery, then nonprod, then waits for approval before production.
 5. **Approve production.** The run shows **Waiting**. Read the production plan on the run's page, then choose **Review deployments**, select `prod-approval`, and approve or reject. One approval is enough, and it counts only for that plan.
 6. In GitHub, open Settings > Environments > `prod-approval` and check these two options, which the setup leaves as they are:

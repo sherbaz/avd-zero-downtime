@@ -17,8 +17,3 @@ variable "tags" {
 variable "host_pool_id" {
   type = string
 }
-
-variable "users_group_object_id" {
-  description = "Empty means nobody is assigned."
-  type        = string
-}

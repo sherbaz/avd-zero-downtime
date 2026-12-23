@@ -70,6 +70,15 @@ if ($settings.features.fslogix) {
     }
 }
 
+$sharedDrives = Get-RegistryValue 'HKLM:\SOFTWARE\AvdPipeline' 'SharedDrives'
+if ($sharedDrives) {
+    Add-Check 'Shared storage' {
+        $servers = $sharedDrives -split ';' | ForEach-Object { ($_ -split '\\')[2] } | Sort-Object -Unique
+        $failed = $servers | Where-Object { -not (Test-NetConnection $_ -Port 445 -InformationLevel Quiet -WarningAction SilentlyContinue) }
+        if ($failed) { "No answer on port 445: $($failed -join ', ')." }
+    }
+}
+
 Add-Check 'Required addresses' {
     $failed = 'login.microsoftonline.com', 'rdweb.wvd.microsoft.com', 'rdbroker.wvd.microsoft.com' |
         Where-Object { -not (Test-NetConnection $_ -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue) }

@@ -1,4 +1,4 @@
-# The desktop that users see, and who may use it. From the Azure Verified Module.
+# The desktop that users see. From the Azure Verified Module.
 
 module "application_group" {
   source  = "Azure/avm-res-desktopvirtualization-applicationgroup/azurerm"
@@ -14,11 +14,4 @@ module "application_group" {
   virtual_desktop_application_group_friendly_name                = "Desktop"
   virtual_desktop_application_group_default_desktop_display_name = "Desktop"
   virtual_desktop_application_group_tags                         = var.tags
-
-  role_assignments = var.users_group_object_id == "" ? {} : {
-    users = {
-      role_definition_id_or_name = "Desktop Virtualization User"
-      principal_id               = var.users_group_object_id
-    }
-  }
 }

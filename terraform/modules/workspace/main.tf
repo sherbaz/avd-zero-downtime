@@ -1,8 +1,9 @@
-# The workspace that lists the desktop in the user's client. From the Azure Verified Module.
+# The workspace that lists the desktop in the user's client: a new one from the Azure Verified Module, or an existing one.
 
 module "workspace" {
   source  = "Azure/avm-res-desktopvirtualization-workspace/azurerm"
   version = "0.4.0"
+  count   = var.existing_id == null ? 1 : 0
 
   location         = var.location
   enable_telemetry = false
@@ -17,6 +18,6 @@ module "workspace" {
 resource "azurerm_virtual_desktop_workspace_application_group_association" "groups" {
   for_each = var.application_group_ids
 
-  workspace_id         = module.workspace.resource_id
+  workspace_id         = var.existing_id == null ? module.workspace[0].resource_id : var.existing_id
   application_group_id = each.value
 }

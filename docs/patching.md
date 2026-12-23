@@ -31,7 +31,7 @@ Nothing during the rollout. They get a patched desktop the next time they sign i
 ## Changing the number or size of hosts
 
 - **More hosts now:** raise `count` of the active generation in `config/<environment>.hosts.tfvars.json`. The new ones are checked before they open.
-- **Fewer hosts, or another size:** change `hosts.vm_size` in `config/<environment>.tfvars` if needed, then run **Propose rollout** with the new image and the number of hosts you want. Hosts in use are never resized.
+- **Fewer hosts, another size or other drives:** change `hosts.vm_size` or `hosts.data_disks` in `config/<environment>.tfvars` if needed, then run **Propose rollout** with the new image and the number of hosts you want. Hosts in use are never resized.
 
 ## An urgent patch
 

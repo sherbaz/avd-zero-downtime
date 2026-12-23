@@ -13,6 +13,7 @@ Test is the first environment to get every change. It starts as a small lab: one
 
 1. Push this folder to your repository's `main` branch. The pipeline runs its checks and skips every environment, because they are all off.
 2. Set `location` in `config/common.tfvars`, and put the object ID of your Entra group in `users_group_object_id` in `config/test.tfvars`.
+   To use a network or resource group that you already have, fill in `existing` too. See [Use what you already have](existing.md).
 3. Check that the image exists in your region. If the list is empty, pick another `sku` and change it in `config/test.tfvars`.
 
    ```powershell

@@ -10,6 +10,7 @@ $script:AvdApi = '2024-04-03'
 $script:ComputeApi = '2024-07-01'
 $script:ExclusionTag = 'avd-autoscale-exclude'
 $script:GenerationTag = 'avd-generation'
+$script:HostPoolTag = 'avd-host-pool'
 
 #region Settings
 
@@ -48,10 +49,10 @@ function Get-AvdSettings {
             $source = Join-Path $script:RepoRoot "terraform/$stack/$name"
             if (Test-Path $source) { Copy-Item $source $folder }
         }
-        $names = 'environment', 'enabled', 'location', 'azure', 'state', 'gallery'
+        $names = 'environment', 'enabled', 'location', 'azure', 'state', 'gallery', 'role_assignments'
         $names += if ($Environment -eq 'images') { , 'image_build' } else { 'approvers', 'allow_destroy', 'image', 'rollout', 'validation' }
         $fields = @($names | ForEach-Object { "$_ = var.$_" })
-        if ($Environment -ne 'images') { $fields += 'features = local.features', 'names = local.names' }
+        if ($Environment -ne 'images') { $fields += 'features = local.features', 'names = local.names', 'log_analytics_id = local.log_analytics_id' }
         $errorFile = Join-Path $folder 'error.txt'
         $output = "jsonencode({ $($fields -join ', ') })" | & terraform "-chdir=$folder" console @files 2>$errorFile
         if ($LASTEXITCODE -ne 0 -or -not $output) { throw "The settings of '$Environment' are not valid. $(Get-Content $errorFile -Raw)" }
@@ -79,8 +80,8 @@ function Get-AvdSettings {
         HostPool         = $raw['names']?['host_pool']
         CoreGroup        = $raw['names']?['core_rg']
         HostsGroup       = $raw['names']?['hosts_rg']
-        PlatformGroup    = $raw['names']?['platform_rg']
-        LogAnalyticsName = $raw['names']?['log_analytics']
+        LogAnalyticsId   = $raw['log_analytics_id']
+        RoleAssignments  = $raw['role_assignments']
         RolloutFile      = Join-Path $script:ConfigRoot "$Environment.hosts.tfvars.json"
     }
 }
@@ -218,6 +219,8 @@ function Get-SessionHosts {
         $record = $records | Where-Object { $_ -and ($_.name -split '/')[-1].Split('.')[0] -eq $vm.name } | Select-Object -First 1
         $tags = @{}
         if ($vm.PSObject.Properties['tags'] -and $vm.tags) { $vm.tags.PSObject.Properties | ForEach-Object { $tags[$_.Name] = $_.Value } }
+        # An existing resource group can hold machines that are not ours.
+        if ($tags[$script:HostPoolTag] -ne $Settings.HostPool) { continue }
         [pscustomobject]@{
             Name            = $vm.name
             VmId            = $vm.id
@@ -437,8 +440,7 @@ function Test-Intune {
 
 function Test-Logs {
     param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost)
-    $path = "/subscriptions/$(Get-SubscriptionId)/resourceGroups/$($Settings.PlatformGroup)/providers/Microsoft.OperationalInsights/workspaces/$($Settings.LogAnalyticsName)"
-    $result = Invoke-Rest -Method POST -Uri "https://api.loganalytics.io/v1$path/query" -Resource 'https://api.loganalytics.io' -Body @{
+    $result = Invoke-Rest -Method POST -Uri "https://api.loganalytics.io/v1$($Settings.LogAnalyticsId)/query" -Resource 'https://api.loganalytics.io' -Body @{
         query = "Heartbeat | where TimeGenerated > ago(20m) and _ResourceId =~ '$($SessionHost.VmId)' | count"
     }
     $count = [int]$result.tables[0].rows[0][0]
@@ -486,6 +488,8 @@ function Get-UnsafeChanges {
         }
         if (-not ($actions -contains 'delete' -or $actions -contains 'update')) { continue }
 
+        # Roles on a host can change at any time. They do not touch the machine.
+        if ($change.address -match '^module\.host\["[^"]+"\]\.module\.login\[') { continue }
         if ($change.address -match '^module\.host\["(?<name>[^"]+)"\]') {
             $name = $Matches.name
             $target = $SessionHosts | Where-Object Name -EQ $name

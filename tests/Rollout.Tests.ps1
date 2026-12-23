@@ -114,6 +114,16 @@ Describe 'A patch cycle' {
         Assert-NothingUnsafe
     }
 
+    It 'leaves other machines in the same resource group alone' {
+        Edit-World { param($w) $w.vms['payroll'] = @{ registered = $false; allow = $false; sessions = 0; running = $true; rdp = $true; tags = @{ owner = 'finance' } } }
+        $before = @((Get-World).events).Count
+        & (Join-Path $repo 'scripts/Invoke-Retire.ps1') -Environment small *>&1 | Out-Null
+        $world = Get-World
+        $world.vms['payroll'].running | Should -BeTrue
+        $world.vms['payroll'].tags.Count | Should -Be 1
+        @($world.events | Select-Object -Skip $before | Where-Object { $_ -match 'payroll' }) | Should -BeNullOrEmpty
+    }
+
     It 'rolls back to stopped hosts' {
         $old = @(Get-HostsOf (Get-World) blue)
         Set-Rollout green '26200.1.1' 2 '26200.2.1' 2
