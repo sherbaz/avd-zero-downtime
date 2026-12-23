@@ -65,6 +65,8 @@ Each line under `role_assignments` is one role:
 | `session_operators` | Desktop Virtualization User Session Operator | Host pool | Nobody |
 | `password_readers` | Key Vault Secrets User | Key Vault | Nobody |
 
+The users in `users_object_ids` get the four roles for users too, unless `create` is `false`.
+
 A user needs `desktop_users` and `vm_user_login` to get a desktop, plus `profile_users` when FSLogix is on.
 
 If a role is already assigned to the same group, set `create = false`. Azure refuses the same assignment twice.

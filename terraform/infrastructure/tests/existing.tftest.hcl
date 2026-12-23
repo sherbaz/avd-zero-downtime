@@ -144,6 +144,26 @@ run "roles_can_be_skipped_or_given_to_other_groups" {
   }
 }
 
+run "single_users_without_a_group" {
+  command = plan
+  variables {
+    users_group_object_id = ""
+    users_object_ids      = ["55555555-5555-5555-5555-555555555555"]
+    role_assignments      = { profile_users = { create = false } }
+  }
+
+  assert {
+    condition = alltrue([
+      module.role["desktop_users"].assigned == ["55555555-5555-5555-5555-555555555555"],
+      module.role["vm_user_login"].assigned == ["55555555-5555-5555-5555-555555555555"],
+      length(module.role["profile_users"].assigned) == 0,
+      length(module.role["vm_admin_login"].assigned) == 0,
+      length(module.role["password_readers"].assigned) == 0,
+    ])
+    error_message = "Single users must get the roles for users, never those for administrators."
+  }
+}
+
 run "shared_storage" {
   command = plan
   variables {

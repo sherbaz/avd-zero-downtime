@@ -239,4 +239,5 @@ module "role" {
   scope     = each.value.scope
   role      = each.value.role
   group_ids = local.role_groups[each.key]
+  user_ids  = local.role_users[each.key]
 }

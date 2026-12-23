@@ -47,6 +47,12 @@ locals {
     )
   }
 
+  # Single users get the roles for users only.
+  role_users = {
+    for name, role in var.role_assignments : name => role.create && contains(["desktop_users", "vm_user_login", "profile_users", "shared_storage_users"], name) ? var.users_object_ids : []
+    if name != "pipeline_identities"
+  }
+
   tags = merge({
     workload    = "avd"
     environment = var.environment

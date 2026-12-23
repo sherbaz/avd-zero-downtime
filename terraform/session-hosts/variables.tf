@@ -109,6 +109,21 @@ variable "users_group_object_id" {
   }
 }
 
+variable "users_object_ids" {
+  description = "Object IDs of single Entra users who get a desktop, in addition to the group. Meant for a lab without a group."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for id in var.users_object_ids : can(regex("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", id))])
+    error_message = "users_object_ids must be object IDs of users, in lower case."
+  }
+  validation {
+    condition     = !contains(var.users_object_ids, var.users_group_object_id)
+    error_message = "users_object_ids must not contain the group in users_group_object_id."
+  }
+}
+
 variable "network" {
   description = "Address ranges, DNS servers and the optional hub network."
   type = object({

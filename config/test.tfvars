@@ -26,6 +26,9 @@ state = {
 # Object ID of the Entra group whose members get a desktop. Empty means nobody is assigned.
 users_group_object_id = ""
 
+# Object IDs of single users who get a desktop too. For a directory where you cannot create a group.
+users_object_ids = []
+
 # Lets the Destroy workflow delete this environment.
 allow_destroy = true
 
@@ -100,7 +103,7 @@ image = {
 }
 
 hosts = {
-  vm_size              = "Standard_D2as_v5"
+  vm_size              = "Standard_B2as_v2"
   max_sessions         = 4
   os_disk_type         = "StandardSSD_LRS"
   time_zone            = "AUS Eastern Standard Time"

@@ -106,9 +106,9 @@ variable "host_pool" {
   type        = string
 }
 
-variable "login_groups" {
-  description = "Entra groups per sign-in role, when the roles are assigned on the host itself."
-  type        = map(list(string))
+variable "logins" {
+  description = "Entra groups and users per sign-in role, when the roles are assigned on the host itself."
+  type        = map(object({ group_ids = list(string), user_ids = list(string) }))
 }
 
 variable "registration_token" {
