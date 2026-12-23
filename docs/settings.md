@@ -1,15 +1,17 @@
 # Settings
 
-Everything about an environment is in `environments/<name>/environment.json`. Leave out anything you do not want to change. The defaults are in `terraform/modules/settings/main.tf`.
+The settings of an environment are in `config/<environment>.tfvars`. Settings for all environments are in `config/common.tfvars`, and the environment's own file wins. Leave out anything you do not want to change. The defaults are in `terraform/infrastructure/variables.tf`, and `terraform/session-hosts` has the same file.
+
+To plan by hand, use the same script as the pipeline: `./scripts/New-EnvironmentPlan.ps1 -Environment test -Preview`.
 
 ## Feature switches
 
-Set these to `true` or `false` under `features`. They are all on unless you turn them off, and the lab turns them all off.
+Set these to `true` or `false` under `features`. They are all on in nonprod and production, and all off in test.
 
 | Switch | When off | Needs, when on |
 | --- | --- | --- |
 | `intune` | Hosts are not enrolled, and the Intune checks are skipped | Intune licences, and Graph permissions granted by the setup script |
-| `fslogix` | Profiles are stored on the host and are lost when it is replaced | The Entra ID steps in [Set up test and production](production.md) |
+| `fslogix` | Profiles are stored on the host and are lost when it is replaced | The Entra ID steps in [Set up nonprod and production](production.md) |
 | `private_networking` | The profile share uses a public address, but only the hosts' subnet can reach it | The private endpoint step in the same guide |
 | `nat_gateway` | Hosts use Azure's default outbound access | Nothing |
 | `zone_redundant` | All hosts and profile storage are in one place | A region with three availability zones |
@@ -35,7 +37,10 @@ These checks always run, whatever the switches say: VM extensions, patch level, 
 | `rollout.active_session_limit_hours` | When you are told that old hosts still have users |
 | `validation.required_policies` | Intune policies a host must have, by name |
 | `validation.applications` | Applications a host must have: `name`, `path`, and optionally `test_command` |
-| `promote_to` | The environment that gets the image next |
+| `enabled` | Whether the pipeline deploys the environment. The setup script turns it on |
+| `approvers` | Who approves production: GitHub users, or teams as `organisation/team`. Run the setup script again after a change |
+| `scaling.*` | Times when autoscale adds and removes hosts, and the share of hosts that always runs |
+| `profiles.*` | Size of the profile share and of one profile |
 | `allow_destroy` | Whether the Destroy workflow may delete the environment |
 
 ## Secrets

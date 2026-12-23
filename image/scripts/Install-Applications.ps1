@@ -1,5 +1,5 @@
 # Install the customer's applications here. They become part of every host.
-# Also list them under validation.applications in environment.json, so each new host is checked for them.
+# Also list them under validation.applications in config/<environment>.tfvars, so each new host is checked for them.
 $ErrorActionPreference = 'Stop'
 
 # Example:

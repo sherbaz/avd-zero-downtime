@@ -1,42 +1,75 @@
 #!/usr/bin/env python3
-"""Plans and applies session hosts against the fake state, with the same host names as the real code."""
+"""Plans and applies against the fake state, with the same host names as the real code.
+Reading the settings ("terraform console") goes to the real Terraform."""
 import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 
-from common import event, state
-
+here = os.path.dirname(os.path.abspath(__file__))
+stack = os.path.basename(next((a.split("=", 1)[1] for a in sys.argv if a.startswith("-chdir=")), ""))
 args = [a for a in sys.argv[1:] if not a.startswith("-chdir")]
-settings = os.path.join(os.environ["AVD_SETTINGS_ROOT"], "environments/small/session-hosts.json")
+
+if args[0] == "console":
+    path = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if os.path.abspath(p) != here)
+    os.execv(shutil.which("terraform", path=path), ["terraform"] + sys.argv[1:])
+if args[0] == "init":
+    sys.exit(0)
+
+from common import event, state  # noqa: E402
+
+VM = "azurerm_windows_virtual_machine"
+POOL = "module.host_pool.module.host_pool.azurerm_virtual_desktop_host_pool"
 
 
 def wanted():
     hosts = {}
-    for generation, g in json.load(open(settings))["session_hosts"].items():
+    with open(os.path.join(os.environ["AVD_CONFIG_ROOT"], "small.hosts.tfvars.json")) as f:
+        generations = json.load(f)["session_hosts"]
+    for generation, g in generations.items():
         digest = hashlib.sha1(g["image_version"].encode()).hexdigest()[:4]
         for i in range(g["count"]):
-            hosts[f"tst{generation[0]}{digest}{i + 1:02d}"] = (generation, g["image_version"])
+            hosts[f"tsts{generation[0]}{digest}{i + 1:02d}"] = (generation, g["image_version"])
     return hosts
 
 
-if args[0] == "plan":
+if args[0] == "output":
+    with state() as data:
+        print(json.dumps({"key_vault_id": {"value": "x"}} if data["infrastructure"] else {}))
+elif args[0] == "plan":
     out = next(a for a in args if a.startswith("-out=")).split("=", 1)[1]
+    if not any(a.endswith("small.tfvars") for a in args):
+        sys.exit("fake terraform: the tfvars file of the environment is missing")
     replace = re.findall(r'module\.host\["([^"]+)"\]', " ".join(args))
     with state() as data:
-        hosts = wanted()
-        plan = {"create": [n for n in hosts if n not in data["vms"]] + replace, "delete": [n for n in data["vms"] if n not in hosts] + replace}
-    json.dump(plan, open(out, "w"))
+        if stack == "infrastructure":
+            plan = {"pool": not data["infrastructure"], "create": [], "delete": []}
+        else:
+            hosts = wanted()
+            plan = {"pool": False, "create": [n for n in hosts if n not in data["vms"]] + replace,
+                    "delete": [n for n in data["vms"] if n not in hosts] + replace}
+    with open(out, "w") as f:
+        json.dump(plan, f)
 elif args[0] == "show":
-    plan = json.load(open(args[-1]))
-    kind = "azurerm_windows_virtual_machine"
-    changes = [{"address": f'module.host["{n}"].{kind}.host', "type": kind, "change": {"actions": [a]}} for a in ("delete", "create") for n in plan[a]]
+    with open(args[-1]) as f:
+        plan = json.load(f)
+    changes = [{"address": f'module.host["{n}"].{VM}.host', "type": VM, "change": {"actions": [a]}} for a in ("delete", "create") for n in plan[a]]
+    if stack == "infrastructure":
+        # The verified module always wants a new registration token.
+        changes.append({"address": POOL + "_registration_info.registrationinfo", "type": "azurerm_virtual_desktop_host_pool_registration_info", "change": {"actions": ["create"]}})
+    if plan["pool"]:
+        changes.append({"address": POOL + ".this", "type": "azurerm_virtual_desktop_host_pool", "change": {"actions": ["create"]}})
     print(json.dumps({"resource_changes": changes}))
 elif args[0] == "apply":
-    plan = json.load(open(args[-1]))
+    with open(args[-1]) as f:
+        plan = json.load(f)
     with state() as data:
+        if plan["pool"]:
+            data["infrastructure"] = True
+            event(data, "infrastructure")
         for name in plan["delete"]:
             if data["vms"][name]["sessions"] or data["vms"][name]["registered"]:
                 event(data, "UNSAFE-DELETE", name)
@@ -50,3 +83,5 @@ elif args[0] == "apply":
                                  "tags": {"avd-generation": generation, "avd-autoscale-exclude": "validating", "avd-image-version": version}}
             event(data, "create", name)
     time.sleep(1)
+else:
+    sys.exit(f"fake terraform: unknown command {args}")

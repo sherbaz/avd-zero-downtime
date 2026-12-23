@@ -1,19 +1,26 @@
-# Opens a pull request that moves an environment to a new image. Nothing changes in Azure until it is merged.
+# Opens one pull request that moves environments to a new image. Nothing changes in Azure until it is merged.
+# After that, the pipeline rolls it out to test, then nonprod, then production.
 name: Propose rollout
 
 on:
   workflow_dispatch:
     inputs:
       environment:
-        description: Environment
+        description: Which environments. "all" means every environment that is on
         required: true
-        default: lab
-      image_version:
-        description: Gallery version, marketplace version, or "latest" (marketplace only)
+        type: choice
+        options: [all, test, nonprod, prod]
+        default: all
+      gallery_version:
+        description: Gallery image version. Leave empty if no environment uses gallery images
+        required: false
+        default: ""
+      marketplace_version:
+        description: Version for environments that use a marketplace image
         required: true
         default: latest
       count:
-        description: Number of hosts. 0 keeps the current number
+        description: Number of hosts per environment. 0 keeps the current number
         required: true
         default: "0"
 
@@ -21,41 +28,38 @@ permissions:
   contents: read
 
 jobs:
+  config:
+    uses: ./.github/workflows/config.yml
+
   propose:
+    needs: config
+    if: needs.config.outputs.first != ''
     runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
+    # Only used to look up marketplace versions.
+    environment: ${{ needs.config.outputs.first }}-operations
     permissions:
       contents: write
       id-token: write
       pull-requests: write
     env:
-      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      ARM_USE_OIDC: "true"
-      ENVIRONMENT: ${{ inputs.environment }}
-      IMAGE_VERSION: ${{ inputs.image_version }}
+      CHOICE: ${{ inputs.environment }}
+      GALLERY_VERSION: ${{ inputs.gallery_version }}
+      MARKETPLACE_VERSION: ${{ inputs.marketplace_version }}
       HOST_COUNT: ${{ inputs.count }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           token: ${{ secrets.AVD_BOT_TOKEN || github.token }}
-      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+      - uses: ./.github/actions/sign-in
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          environment: ${{ needs.config.outputs.first }}
       - id: change
         shell: pwsh
-        run: ./scripts/Set-ImageVersion.ps1 -Environment $env:ENVIRONMENT -ImageVersion $env:IMAGE_VERSION -Count $env:HOST_COUNT
+        run: >-
+          ./scripts/New-RolloutProposal.ps1 -Environments $env:CHOICE -GalleryVersion $env:GALLERY_VERSION
+          -MarketplaceVersion $env:MARKETPLACE_VERSION -Count $env:HOST_COUNT -BodyFile "$env:RUNNER_TEMP/body.md"
       - if: steps.change.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.AVD_BOT_TOKEN || github.token }}
-          VERSION: ${{ steps.change.outputs.version }}
-        run: |
-          echo "Merging this adds hosts on image $VERSION to $ENVIRONMENT, checks them, and then drains the current ones." > "$RUNNER_TEMP/body.md"
-          bash ./scripts/new-change-request.sh "$ENVIRONMENT" "avd/rollout-$ENVIRONMENT" "Patch $ENVIRONMENT with image $VERSION" "$RUNNER_TEMP/body.md"
+        run: bash ./scripts/new-change-request.sh "avd/rollout" "Patch session hosts ($CHOICE)" "$RUNNER_TEMP/body.md"

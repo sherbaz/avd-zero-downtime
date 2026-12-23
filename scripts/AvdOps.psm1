@@ -1,10 +1,10 @@
-# Shared functions for the rollout, retire and sign-out workflows.
+# Shared functions for the pipeline and the operations workflows.
 # Everything talks to Azure through the Azure CLI, so the scripts also run on a laptop after "az login".
 
 $ErrorActionPreference = 'Stop'
 $script:RepoRoot = Split-Path $PSScriptRoot -Parent
 # The tests point this at their own settings.
-$script:SettingsRoot = if ($env:AVD_SETTINGS_ROOT) { $env:AVD_SETTINGS_ROOT } else { $script:RepoRoot }
+$script:ConfigRoot = if ($env:AVD_CONFIG_ROOT) { $env:AVD_CONFIG_ROOT } else { Join-Path $script:RepoRoot 'config' }
 $script:LastLogin = Get-Date
 $script:AvdApi = '2024-04-03'
 $script:ComputeApi = '2024-07-01'
@@ -13,46 +13,75 @@ $script:GenerationTag = 'avd-generation'
 
 #region Settings
 
-function Get-AvdSettings {
-    # Reads the environment's settings and fills in the defaults that the scripts need.
-    param([Parameter(Mandatory)] [string] $Environment, [string] $Root = $script:SettingsRoot)
+function Get-EnvironmentNames {
+    # In the order the pipeline deploys them. "images" is the shared gallery.
+    'images', 'test', 'nonprod', 'prod'
+}
 
-    $path = Join-Path $Root "environments/$Environment/environment.json"
-    if (-not (Test-Path $path)) { throw "There is no environment called '$Environment'." }
-    $raw = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+function Get-EnvironmentStacks {
+    # The folders under terraform/ that make up an environment, in the order they are applied.
+    param([Parameter(Mandatory)] [string] $Environment)
+    if ($Environment -eq 'images') { 'image-gallery' } else { 'infrastructure', 'session-hosts' }
+}
 
-    # Same defaults as terraform/modules/settings.
-    $features = @{ intune = $true; fslogix = $true; private_networking = $true; nat_gateway = $true
-        zone_redundant = $true; scaling_plan = $true; monitoring = $true; single_sign_on = $true }
-    $rollout = @{ validation_timeout_minutes = 120; canary_watch_minutes = 30; rollback_window_hours = 48
-        warn_every_hours = 12; active_session_limit_hours = 72 }
-    $validation = @{ required_policies = @(); applications = @() }
-    $image = @{ source = 'gallery'; gallery_name = 'galavd'; gallery_resource_group = 'rg-avd-images'
-        gallery_subscription = ''; definition = 'win11-avd'
-        publisher = 'MicrosoftWindowsDesktop'; offer = 'windows-11'; sku = 'win11-25h2-avd'
-        build_vm_size = 'Standard_D4as_v5'; replication_storage_type = 'Standard_ZRS' }
-
-    foreach ($pair in @(@('features', $features), @('rollout', $rollout), @('validation', $validation), @('image', $image))) {
-        $section, $defaults = $pair
-        if ($raw.ContainsKey($section)) { foreach ($key in $raw[$section].Keys) { $defaults[$key] = $raw[$section][$key] } }
+function Get-VarFileArguments {
+    # The tfvars files of an environment. Later files win.
+    param([Parameter(Mandatory)] [string] $Environment)
+    foreach ($name in 'common.tfvars', "$Environment.tfvars", "$Environment.hosts.tfvars.json") {
+        $path = Join-Path $script:ConfigRoot $name
+        if (Test-Path $path) { "-var-file=$path" }
+        elseif ($name -eq "$Environment.tfvars") { throw "There is no $name in the config folder." }
     }
+}
 
-    $prefix = $raw.prefix
+function Get-AvdSettings {
+    # Lets Terraform read the tfvars files, so the defaults and checks exist only once, in variables.tf.
+    param([Parameter(Mandatory)] [string] $Environment)
+
+    $stack = @(Get-EnvironmentStacks $Environment)[0]
+    $files = @(Get-VarFileArguments $Environment)
+    $folder = Join-Path ([IO.Path]::GetTempPath()) "avd-settings-$([guid]::NewGuid())"
+    $null = New-Item $folder -ItemType Directory
+    try {
+        # Variables and locals alone need no providers, state or sign-in.
+        foreach ($name in 'variables.tf', 'locals.tf') {
+            $source = Join-Path $script:RepoRoot "terraform/$stack/$name"
+            if (Test-Path $source) { Copy-Item $source $folder }
+        }
+        $names = 'environment', 'enabled', 'location', 'azure', 'state', 'gallery'
+        $names += if ($Environment -eq 'images') { , 'image_build' } else { 'approvers', 'allow_destroy', 'image', 'rollout', 'validation' }
+        $fields = @($names | ForEach-Object { "$_ = var.$_" })
+        if ($Environment -ne 'images') { $fields += 'features = local.features', 'names = local.names' }
+        $errorFile = Join-Path $folder 'error.txt'
+        $output = "jsonencode({ $($fields -join ', ') })" | & terraform "-chdir=$folder" console @files 2>$errorFile
+        if ($LASTEXITCODE -ne 0 -or -not $output) { throw "The settings of '$Environment' are not valid. $(Get-Content $errorFile -Raw)" }
+    }
+    finally { Remove-Item $folder -Recurse -Force }
+
+    # The console prints JSON inside a quoted string.
+    $raw = ($output -join '') | ConvertFrom-Json | ConvertFrom-Json -AsHashtable
+    if ($raw.environment -ne $Environment) { throw "config/$Environment.tfvars sets environment to '$($raw.environment)'." }
+
     [pscustomobject]@{
         Environment      = $Environment
+        Enabled          = [bool]$raw.enabled
         Location         = $raw.location
-        Features         = $features
-        Rollout          = $rollout
-        Validation       = $validation
-        Image            = $image
-        PromoteTo        = $raw['promote_to']
+        Azure            = $raw.azure
+        State            = $raw.state
+        Gallery          = $raw.gallery
+        ImageBuild       = $raw['image_build']
+        Approvers        = @($raw['approvers'])
         AllowDestroy     = [bool]$raw['allow_destroy']
-        HostPool         = "hp-$prefix-$Environment"
-        CoreGroup        = "rg-$prefix-$Environment-core"
-        HostsGroup       = "rg-$prefix-$Environment-hosts"
-        PlatformGroup    = "rg-$prefix-$Environment-platform"
-        LogAnalyticsName = "log-$prefix-$Environment"
-        RolloutFile      = Join-Path $Root "environments/$Environment/session-hosts.json"
+        Features         = $raw['features']
+        Rollout          = $raw['rollout']
+        Validation       = $raw['validation']
+        Image            = $raw['image']
+        HostPool         = $raw['names']?['host_pool']
+        CoreGroup        = $raw['names']?['core_rg']
+        HostsGroup       = $raw['names']?['hosts_rg']
+        PlatformGroup    = $raw['names']?['platform_rg']
+        LogAnalyticsName = $raw['names']?['log_analytics']
+        RolloutFile      = Join-Path $script:ConfigRoot "$Environment.hosts.tfvars.json"
     }
 }
 
@@ -319,9 +348,10 @@ function Get-MinimumBuild {
     param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] [string] $ImageVersion)
     if ($Settings.Image.source -eq 'marketplace') { return ($ImageVersion -split '\.')[0..1] -join '.' }
 
-    $subscription = if ($Settings.Image.gallery_subscription) { $Settings.Image.gallery_subscription } else { Get-SubscriptionId }
-    $path = "/subscriptions/$subscription/resourceGroups/$($Settings.Image.gallery_resource_group)/providers/Microsoft.Compute" +
-        "/galleries/$($Settings.Image.gallery_name)/images/$($Settings.Image.definition)/versions/$ImageVersion"
+    $gallery = $Settings.Gallery
+    $subscription = if ($gallery.subscription_id) { $gallery.subscription_id } else { Get-SubscriptionId }
+    $path = "/subscriptions/$subscription/resourceGroups/$($gallery.resource_group)/providers/Microsoft.Compute" +
+        "/galleries/$($gallery.name)/images/$($gallery.definition)/versions/$ImageVersion"
     $tags = (Invoke-Rest -Uri "https://management.azure.com${path}?api-version=2023-07-03").tags
     if (-not $tags -or -not $tags.os_build) { throw "Image version $ImageVersion has no os_build tag. Was it made by the image workflow?" }
     $tags.os_build
@@ -441,12 +471,19 @@ function Get-UnsafeChanges {
     # A host may be changed or deleted only when it is closed to new sessions and has no sessions left.
     param([Parameter(Mandatory)] $Plan, [object[]] $SessionHosts = @(), [switch] $AllowDestroy)
 
+    # Verified modules create some of these through azapi, where the Azure type is an attribute of the resource.
     $protected = 'azurerm_virtual_desktop_host_pool', 'azurerm_virtual_desktop_application_group', 'azurerm_virtual_desktop_workspace',
-        'azurerm_storage_account', 'azurerm_storage_share', 'azurerm_virtual_network', 'azurerm_subnet', 'azurerm_shared_image',
-        'azurerm_shared_image_gallery', 'azurerm_resource_group'
+        'azurerm_shared_image', 'azurerm_shared_image_gallery', 'azurerm_resource_group',
+        'Microsoft.Storage/storageAccounts', 'Microsoft.Storage/storageAccounts/fileServices/shares',
+        'Microsoft.Network/virtualNetworks', 'Microsoft.Network/virtualNetworks/subnets', 'Microsoft.KeyVault/vaults'
 
     foreach ($change in @($Plan.resource_changes | Where-Object { $_ })) {
         $actions = @($change.change.actions)
+        $type = if ($change.type -eq 'azapi_resource') { "$($change.change.before.type)".Split('@')[0] } else { $change.type }
+
+        if ($change.type -eq 'azurerm_virtual_desktop_scaling_plan' -and @($change.change.after.schedule).ramp_down_force_logoff_users -contains $true) {
+            "$($change.address): autoscale must never sign users out."
+        }
         if (-not ($actions -contains 'delete' -or $actions -contains 'update')) { continue }
 
         if ($change.address -match '^module\.host\["(?<name>[^"]+)"\]') {
@@ -456,10 +493,49 @@ function Get-UnsafeChanges {
             if ($target.State -eq 'open' -or $target.AllowNewSession) { "$($change.address): $name is open to users." }
             elseif ($target.Sessions -gt 0) { "$($change.address): $name still has $($target.Sessions) session(s)." }
         }
-        elseif ($actions -contains 'delete' -and $change.type -in $protected -and -not $AllowDestroy) {
+        elseif ($actions -contains 'delete' -and $type -in $protected -and -not $AllowDestroy) {
             "$($change.address): this resource is protected and must not be deleted or replaced."
         }
     }
+}
+
+function Get-PlanChanges {
+    # One line per change that a plan would make.
+    param([Parameter(Mandatory)] $Plan)
+    foreach ($change in @($Plan.resource_changes | Where-Object { $_ })) {
+        $actions = @($change.change.actions) -join '+'
+        if ($actions -in 'no-op', 'read') { continue }
+        # The verified host pool module makes a registration token that expires, so every later plan wants a new one.
+        # The rollout makes its own token, so this is not a change worth an approval.
+        if ($change.type -eq 'azurerm_virtual_desktop_host_pool_registration_info') { continue }
+        "$actions $($change.address)"
+    }
+}
+
+function Get-ChangesDigest {
+    # A short fingerprint of a list of changes. It shows whether a plan is still the one that was approved.
+    param([string[]] $Changes = @())
+    $text = (@($Changes | Where-Object { $_ } | Sort-Object -CaseSensitive) -join "`n")
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLower().Substring(0, 16)
+}
+
+function Assert-ApprovedChanges {
+    # Stops when a plan differs from the approved one. An empty plan is fine: the work was already done.
+    param([string[]] $Changes = @(), [string] $Approved)
+    if (-not $Approved -or $Approved -eq 'unknown' -or -not @($Changes | Where-Object { $_ })) { return }
+    if ((Get-ChangesDigest $Changes) -ne $Approved) {
+        throw "Azure has changed since this was planned, so the plan is different now. Nothing was changed. Run the pipeline again.`n$($Changes -join "`n")"
+    }
+}
+
+function Test-RolloutComplete {
+    # True when every wanted host is open and no other host still takes users.
+    param([Parameter(Mandatory)] $Rollout, [object[]] $SessionHosts = @())
+    $active = $Rollout.active_generation
+    $open = @($SessionHosts | Where-Object { $_.Generation -eq $active -and $_.State -eq 'open' })
+    $unfinished = @($SessionHosts | Where-Object { $_.State -eq 'validating' -or ($_.Generation -ne $active -and $_.State -eq 'open') -or
+            ($_.Generation -eq $active -and $_.State -ne 'open') })
+    $open.Count -eq [int]$Rollout.session_hosts[$active].count -and $unfinished.Count -eq 0
 }
 
 function Get-DeletedHosts {
@@ -510,7 +586,42 @@ function ConvertTo-TagTime {
 }
 
 #endregion
+#region Terraform
+
+function Invoke-Terraform {
+    param([Parameter(Mandatory)] [string] $Stack, [Parameter(Mandatory)] [string[]] $Arguments)
+    & terraform "-chdir=$(Join-Path $script:RepoRoot "terraform/$Stack")" @Arguments | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "terraform $($Arguments[0]) failed for $Stack." }
+}
+
+function Initialize-Stack {
+    # Connects a stack to its state file.
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] [string] $Stack)
+    Invoke-Terraform $Stack @('init', '-input=false', '-lockfile=readonly', '-reconfigure',
+        "-backend-config=subscription_id=$($Settings.Azure.subscription_id)",
+        "-backend-config=resource_group_name=$($Settings.State.resource_group)",
+        "-backend-config=storage_account_name=$($Settings.State.storage_account)",
+        "-backend-config=container_name=$($Settings.State.container)",
+        "-backend-config=key=$Stack.tfstate")
+}
+
+function New-Plan {
+    # Plans one stack and returns the plan as an object. The caller deletes the file, because a plan holds secrets.
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] [string] $Stack, [Parameter(Mandatory)] [string] $File, [string[]] $Extra = @())
+    Invoke-Terraform $Stack (@('plan', '-input=false', "-out=$File") + @(Get-VarFileArguments $Settings.Environment) + $Extra)
+    $json = & terraform "-chdir=$(Join-Path $script:RepoRoot "terraform/$Stack")" show -json $File
+    if ($LASTEXITCODE -ne 0) { throw "terraform show failed for $Stack." }
+    $json | ConvertFrom-Json -Depth 100
+}
+
+#endregion
 #region Output
+
+function Set-WorkflowOutput {
+    # Passes a value to later steps and jobs of a workflow.
+    param([Parameter(Mandatory)] [string] $Name, [Parameter(Mandatory)] [AllowEmptyString()] [string] $Value)
+    if ($env:GITHUB_OUTPUT) { "$Name=$Value" | Add-Content $env:GITHUB_OUTPUT }
+}
 
 function Write-Summary {
     param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Text)

@@ -1,14 +1,14 @@
 # One session host. Hosts are never changed in place: a new image or size means a new host.
-
-locals {
-  gallery = var.settings.image.source == "gallery"
-}
+#
+# This is local code on purpose. The Azure Verified Module for virtual machines always resets a VM's tags to the
+# values in the code. Here the rollout changes the tags of a running host to open, drain and retire it, so a later
+# "terraform apply" would undo that and close hosts that have users on them.
 
 resource "azurerm_network_interface" "host" {
   name                = "nic-${var.name}"
   resource_group_name = var.resource_group_name
-  location            = var.settings.location
-  tags                = var.settings.tags
+  location            = var.location
+  tags                = var.tags
 
   ip_configuration {
     name                          = "primary"
@@ -21,40 +21,40 @@ resource "azurerm_windows_virtual_machine" "host" {
   name                       = var.name
   computer_name              = var.name
   resource_group_name        = var.resource_group_name
-  location                   = var.settings.location
+  location                   = var.location
   zone                       = var.zone
-  size                       = var.settings.hosts.vm_size
+  size                       = var.size.vm_size
   network_interface_ids      = [azurerm_network_interface.host.id]
-  admin_username             = var.settings.hosts.admin_username
+  admin_username             = var.size.admin_username
   admin_password             = var.admin_password
   license_type               = "Windows_Client"
-  secure_boot_enabled        = var.settings.hosts.trusted_launch
-  vtpm_enabled               = var.settings.hosts.trusted_launch
-  encryption_at_host_enabled = var.settings.hosts.encryption_at_host
-  timezone                   = var.settings.hosts.time_zone
+  secure_boot_enabled        = var.size.trusted_launch
+  vtpm_enabled               = var.size.trusted_launch
+  encryption_at_host_enabled = var.size.encryption_at_host
+  timezone                   = var.size.time_zone
 
   # Patches arrive in the image. A host that patched itself could restart under its users.
   automatic_updates_enabled = false
   patch_mode                = "Manual"
 
-  source_image_id = local.gallery ? "${var.image_definition_id}/versions/${var.image_version}" : null
+  source_image_id = var.image.gallery_image_id == null ? null : "${var.image.gallery_image_id}/versions/${var.image.version}"
 
   dynamic "source_image_reference" {
-    for_each = local.gallery ? [] : [var.settings.image]
+    for_each = var.image.marketplace_image == null ? [] : [var.image.marketplace_image]
 
     content {
       publisher = source_image_reference.value.publisher
       offer     = source_image_reference.value.offer
       sku       = source_image_reference.value.sku
-      version   = var.image_version
+      version   = var.image.version
     }
   }
 
   os_disk {
     name                 = "osdisk-${var.name}"
     caching              = "ReadWrite"
-    storage_account_type = var.settings.hosts.os_disk_type
-    disk_size_gb         = var.settings.hosts.os_disk_size_gb
+    storage_account_type = var.size.os_disk_type
+    disk_size_gb         = var.size.os_disk_size_gb
   }
 
   identity {
@@ -64,10 +64,10 @@ resource "azurerm_windows_virtual_machine" "host" {
   boot_diagnostics {}
 
   # A new host starts excluded from autoscale. The rollout workflow removes the tag when it opens the host.
-  tags = merge(var.settings.tags, {
-    (var.settings.names.exclusion_tag)   = "validating"
-    (var.settings.names.host_generation) = var.generation
-    avd-image-version                    = var.image_version
+  tags = merge(var.tags, {
+    (var.exclusion_tag) = "validating"
+    avd-generation      = var.generation
+    avd-image-version   = var.image.version
   })
 
   lifecycle {
@@ -85,13 +85,13 @@ resource "azurerm_virtual_machine_extension" "entra_join" {
   type_handler_version       = "2.2"
   auto_upgrade_minor_version = true
 
-  settings = var.settings.features.intune ? jsonencode({
+  settings = var.intune ? jsonencode({
     mdmId = "0000000a-0000-0000-c000-000000000000"
   }) : null
 }
 
 resource "azurerm_virtual_machine_extension" "monitor_agent" {
-  count = var.settings.features.monitoring ? 1 : 0
+  count = var.monitoring ? 1 : 0
 
   name                       = "AzureMonitorWindowsAgent"
   virtual_machine_id         = azurerm_windows_virtual_machine.host.id
@@ -105,11 +105,11 @@ resource "azurerm_virtual_machine_extension" "monitor_agent" {
 }
 
 resource "azurerm_monitor_data_collection_rule_association" "host" {
-  count = var.settings.features.monitoring ? 1 : 0
+  count = var.monitoring ? 1 : 0
 
   name                    = "avd-insights"
   target_resource_id      = azurerm_windows_virtual_machine.host.id
-  data_collection_rule_id = var.data_collection_rule
+  data_collection_rule_id = var.data_collection_rule_id
 
   depends_on = [azurerm_virtual_machine_extension.monitor_agent]
 }
@@ -118,9 +118,9 @@ resource "azurerm_monitor_data_collection_rule_association" "host" {
 # The rollout workflow turns the listener on only after it has closed the host to users.
 resource "azurerm_virtual_machine_run_command" "register" {
   name               = "register-session-host"
-  location           = var.settings.location
+  location           = var.location
   virtual_machine_id = azurerm_windows_virtual_machine.host.id
-  tags               = var.settings.tags
+  tags               = var.tags
 
   source {
     script = file("${path.module}/../../../scripts/guest/Register-SessionHost.ps1")
@@ -133,12 +133,12 @@ resource "azurerm_virtual_machine_run_command" "register" {
 
   parameter {
     name  = "ProfileSizeMB"
-    value = tostring(var.settings.fslogix.profile_size_mb)
+    value = tostring(var.profile_size_mb)
   }
 
   parameter {
     name  = "DisconnectedTimeoutHours"
-    value = tostring(var.settings.hosts.disconnected_timeout)
+    value = tostring(var.size.disconnected_timeout)
   }
 
   protected_parameter {
@@ -155,8 +155,4 @@ resource "azurerm_virtual_machine_run_command" "register" {
     # Runs once per host. A later token or script change must not touch a host with users on it.
     ignore_changes = [source, parameter, protected_parameter, tags]
   }
-}
-
-output "vm_id" {
-  value = azurerm_windows_virtual_machine.host.id
 }

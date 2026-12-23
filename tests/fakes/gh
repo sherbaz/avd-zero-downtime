@@ -1,0 +1,4 @@
+#!/bin/sh
+# Answers "how many required reviewers does this GitHub environment have?"
+[ -n "$FAKE_REVIEWERS" ] || exit 1
+echo "$FAKE_REVIEWERS"

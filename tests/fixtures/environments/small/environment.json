@@ -1,9 +1,0 @@
-{
-  "prefix": "tst", "location": "australiaeast",
-  "state": { "resource_group": "rg", "storage_account": "st", "container": "c" },
-  "features": {
-    "intune": false, "fslogix": false, "private_networking": false, "nat_gateway": false,
-    "zone_redundant": false, "scaling_plan": false, "monitoring": false, "single_sign_on": false
-  },
-  "image": { "source": "marketplace" }
-}

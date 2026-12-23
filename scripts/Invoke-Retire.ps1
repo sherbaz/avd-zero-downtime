@@ -4,7 +4,7 @@ Looks after draining hosts: warns remaining users, stops empty hosts and propose
 
 .DESCRIPTION
 Runs on a schedule. It never signs anyone out. When every old host has been stopped for longer than the
-rollback window, it sets the old generation's count to zero in session-hosts.json, and the workflow
+rollback window, it sets the old generation's count to zero in its hosts file, and the workflow
 opens a pull request with that change.
 #>
 param([Parameter(Mandatory)] [string] $Environment)
@@ -60,4 +60,4 @@ if ($remove) {
     Write-Summary ''
     Write-Summary "The rollback window has passed. Proposing to delete the $idle hosts."
 }
-if ($env:GITHUB_OUTPUT) { "remove=$($remove.ToString().ToLower())" | Add-Content $env:GITHUB_OUTPUT }
+Set-WorkflowOutput 'remove' $remove.ToString().ToLower()

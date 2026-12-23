@@ -6,8 +6,8 @@ BeforeAll {
         [pscustomobject]@{ Name = $Name; State = $State; Sessions = $Sessions; AllowNewSession = $Allow; Tags = $Tags; Status = 'Available'; HealthChecks = @() }
     }
     function New-TestPlan {
-        param([string] $Address, [string] $Type, [string[]] $Actions)
-        [pscustomobject]@{ resource_changes = @([pscustomobject]@{ address = $Address; type = $Type; change = [pscustomobject]@{ actions = $Actions } }) }
+        param([string] $Address, [string] $Type, [string[]] $Actions, $Before, $After)
+        [pscustomobject]@{ resource_changes = @([pscustomobject]@{ address = $Address; type = $Type; change = [pscustomobject]@{ actions = $Actions; before = $Before; after = $After } }) }
     }
 }
 
@@ -27,10 +27,25 @@ Describe 'Plan safety' {
         Get-UnsafeChanges -Plan (New-TestPlan $address $type create) | Should -BeNullOrEmpty
     }
     It 'protects the host pool and the profiles, unless destroying is allowed' {
-        $plan = New-TestPlan 'azurerm_storage_account.profiles[0]' 'azurerm_storage_account' delete
+        $plan = New-TestPlan 'module.host_pool.module.host_pool.azurerm_virtual_desktop_host_pool.this' 'azurerm_virtual_desktop_host_pool' delete
+        Get-UnsafeChanges -Plan $plan | Should -Match 'protected'
+        $plan = New-TestPlan 'module.profile_storage[0].module.account.azapi_resource.this' 'azapi_resource' delete -Before ([pscustomobject]@{ type = 'Microsoft.Storage/storageAccounts@2025-06-01' })
         Get-UnsafeChanges -Plan $plan | Should -Match 'protected'
         Get-UnsafeChanges -Plan $plan -AllowDestroy | Should -BeNullOrEmpty
     }
+    It 'refuses autoscale that signs users out' {
+        $after = [pscustomobject]@{ schedule = @([pscustomobject]@{ ramp_down_force_logoff_users = $true }) }
+        Get-UnsafeChanges -Plan (New-TestPlan 'x' 'azurerm_virtual_desktop_scaling_plan' create -After $after) | Should -Match 'never sign users out'
+    }
+}
+
+Describe 'Comparing a plan with the approved one' {
+    It 'ignores the order of changes' { Get-ChangesDigest @('create a', 'delete b') | Should -Be (Get-ChangesDigest @('delete b', 'create a')) }
+    It 'accepts the same changes, or none' {
+        { Assert-ApprovedChanges @('create a') (Get-ChangesDigest @('create a')) } | Should -Not -Throw
+        { Assert-ApprovedChanges @() (Get-ChangesDigest @('create a')) } | Should -Not -Throw
+    }
+    It 'stops at different changes' { { Assert-ApprovedChanges @('delete a') (Get-ChangesDigest @('create a')) } | Should -Throw '*Nothing was changed*' }
 }
 
 Describe 'Looking after old hosts' {

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Makes the session hosts match environments/<name>/session-hosts.json without interrupting users.
+Makes the session hosts match config/<environment>.hosts.tfvars.json without interrupting users.
 
 .DESCRIPTION
 1. Plans with Terraform and refuses any change that would touch a host with users on it.
@@ -13,6 +13,8 @@ It can be run again at any point: hosts that are already open are left alone.
 #>
 param(
     [Parameter(Mandatory)] [string] $Environment,
+    # Fingerprint of the approved changes. The rollout stops if the plan is different now.
+    [string] $Approved = '',
     [string] $ReportFolder = 'reports',
     [int] $PollSeconds = 60
 )
@@ -20,36 +22,27 @@ param(
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'AvdOps.psm1') -Force
 
-$root = Split-Path $PSScriptRoot -Parent
-$stack = Join-Path $root 'terraform/session-hosts'
 $settings = Get-AvdSettings $Environment
 $rollout = Get-RolloutFile $settings.RolloutFile
 $active = $rollout.active_generation
 $expected = [int]$rollout.session_hosts[$active].count
-if ($rollout.session_hosts[$active].image_version -in '', 'CHANGE-ME') {
+if (-not $rollout.session_hosts[$active].image_version) {
     Write-Summary "$Environment has no image version yet. Run the *Propose rollout* workflow to set one."
     return
 }
 $minimumBuild = Get-MinimumBuild $settings $rollout.session_hosts[$active].image_version
 
-function Invoke-Terraform {
-    param([Parameter(Mandatory)] [string[]] $Arguments)
-    & terraform "-chdir=$stack" @Arguments | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "terraform $($Arguments[0]) failed." }
-}
-
 function Update-Hosts {
     # Plan, safety check, clean-up of old records, apply.
-    param([string[]] $Replace = @())
+    param([string[]] $Replace = @(), [string] $Approved = '')
 
     $env:TF_VAR_registration_token = New-RegistrationToken $settings
     $planFile = Join-Path ([IO.Path]::GetTempPath()) "avd-$Environment.tfplan"
     $watcher = $null
     try {
-        Invoke-Terraform (@('plan', '-input=false', '-lock-timeout=5m', "-var=environment=$Environment", "-out=$planFile") +
+        $plan = New-Plan $settings 'session-hosts' $planFile (@('-lock-timeout=5m') +
             @($Replace | ForEach-Object { "-replace=module.host[`"$_`"].azurerm_windows_virtual_machine.host" }))
-        $plan = & terraform "-chdir=$stack" show -json $planFile | ConvertFrom-Json -Depth 100
-        if ($LASTEXITCODE -ne 0) { throw 'terraform show failed.' }
+        Assert-ApprovedChanges @(Get-PlanChanges $plan) $Approved
 
         $hosts = @(Get-SessionHosts $settings)
         $unsafe = @(Get-UnsafeChanges -Plan $plan -SessionHosts $hosts)
@@ -61,7 +54,7 @@ function Update-Hosts {
         }
 
         $watcher = Start-Process pwsh -ArgumentList '-NoProfile', '-File', (Join-Path $PSScriptRoot 'Keep-NewHostsClosed.ps1'), '-Environment', $Environment -PassThru -NoNewWindow
-        Invoke-Terraform @('apply', '-input=false', '-lock-timeout=5m', $planFile)
+        Invoke-Terraform 'session-hosts' @('apply', '-input=false', '-lock-timeout=5m', $planFile)
         Wait-ForClosedHosts
     }
     finally {
@@ -144,7 +137,7 @@ function Write-Report {
 function Get-FailedHosts { param($Results) @($Results.Keys | Where-Object { $Results[$_] | Where-Object { -not $_.Ok } }) }
 
 # --- 1 and 2: Terraform -----------------------------------------------------------------------
-Update-Hosts
+Update-Hosts -Approved $Approved
 
 # --- 3: checks --------------------------------------------------------------------------------
 $unopened = @(Get-ActiveHosts | Where-Object State -NE 'open')
