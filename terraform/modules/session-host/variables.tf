@@ -13,39 +13,75 @@ variable "generation" {
   type        = string
 }
 
-variable "image_version" {
-  description = "Gallery image version or marketplace image version."
-  type        = string
-}
-
 variable "zone" {
   description = "Availability zone, or null."
   type        = string
-}
-
-variable "settings" {
-  description = "Output of the settings module."
-  type        = any
-}
-
-variable "image_definition_id" {
-  type = string
 }
 
 variable "resource_group_name" {
   type = string
 }
 
+variable "location" {
+  type = string
+}
+
+variable "tags" {
+  type = map(string)
+}
+
+variable "exclusion_tag" {
+  description = "Autoscale leaves hosts with this tag alone. New hosts start with it."
+  type        = string
+}
+
 variable "subnet_id" {
   type = string
 }
 
-variable "profile_share_path" {
-  type = string
+variable "size" {
+  description = "The hosts setting from config/."
+  type = object({
+    vm_size              = string
+    os_disk_type         = string
+    os_disk_size_gb      = number
+    trusted_launch       = bool
+    encryption_at_host   = bool
+    admin_username       = string
+    time_zone            = string
+    disconnected_timeout = number
+  })
 }
 
-variable "data_collection_rule" {
-  type = string
+variable "image" {
+  description = "The image version, and either the gallery image or the marketplace image it belongs to."
+  type = object({
+    version           = string
+    gallery_image_id  = string
+    marketplace_image = object({ publisher = string, offer = string, sku = string })
+  })
+}
+
+variable "intune" {
+  type = bool
+}
+
+variable "monitoring" {
+  type = bool
+}
+
+variable "data_collection_rule_id" {
+  description = "Empty when monitoring is off."
+  type        = string
+}
+
+variable "profile_share_path" {
+  description = "Empty when FSLogix is off."
+  type        = string
+}
+
+variable "profile_size_mb" {
+  type = number
 }
 
 variable "admin_password" {

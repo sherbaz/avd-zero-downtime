@@ -10,41 +10,48 @@ permissions:
   contents: read
 
 jobs:
+  config:
+    uses: ./.github/workflows/config.yml
+
   retire:
-    # The one-time setup sets this variable. Until then there is nothing in Azure to work on.
-    if: vars.AVD_ENVIRONMENTS != ''
+    needs: config
+    if: contains(needs.config.outputs.enabled, 'test') || contains(needs.config.outputs.enabled, 'prod')
     strategy:
       fail-fast: false
       matrix:
-        environment: ${{ fromJSON(vars.AVD_ENVIRONMENTS || '["lab"]') }}
+        environment: ${{ fromJSON(needs.config.outputs.enabled) }}
+        exclude:
+          - environment: images
     runs-on: ubuntu-latest
-    # A separate GitHub environment without reviewers, so scheduled runs do not wait for an approval.
     environment: ${{ matrix.environment }}-operations
-    concurrency: avd-hosts-${{ matrix.environment }}
+    # Not in the same group as a rollout: GitHub cancels the older waiting job of a group, which could be the rollout.
+    concurrency: avd-retire-${{ matrix.environment }}
     permissions:
+      actions: read
       contents: write
       id-token: write
       pull-requests: write
     env:
-      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      ARM_USE_OIDC: "true"
       ENVIRONMENT: ${{ matrix.environment }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           token: ${{ secrets.AVD_BOT_TOKEN || github.token }}
-      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+      - name: Skip while the pipeline is changing something
+        id: pipeline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          running=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?status=in_progress" --jq .total_count)
+          echo "Running: $running"
+          echo "running=$running" >> "$GITHUB_OUTPUT"
+      - if: steps.pipeline.outputs.running == '0'
+        uses: ./.github/actions/sign-in
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          environment: ${{ matrix.environment }}
       - id: retire
+        if: steps.pipeline.outputs.running == '0'
         shell: pwsh
         run: ./scripts/Invoke-Retire.ps1 -Environment $env:ENVIRONMENT
       - if: steps.retire.outputs.remove == 'true'
@@ -52,4 +59,4 @@ jobs:
           GH_TOKEN: ${{ secrets.AVD_BOT_TOKEN || github.token }}
         run: |
           echo "The old hosts are empty, stopped, and past the rollback window. Merging this deletes them." > "$RUNNER_TEMP/body.md"
-          bash ./scripts/new-change-request.sh "$ENVIRONMENT" "avd/retire-$ENVIRONMENT" "Delete old hosts in $ENVIRONMENT" "$RUNNER_TEMP/body.md"
+          bash ./scripts/new-change-request.sh "avd/retire-$ENVIRONMENT" "Delete old hosts in $ENVIRONMENT" "$RUNNER_TEMP/body.md"

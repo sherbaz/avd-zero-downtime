@@ -15,4 +15,3 @@ if ([int]$content.session_hosts[$previous].count -eq 0) {
 $content.active_generation = $previous
 Set-RolloutFile $settings.RolloutFile $content
 Write-Host "$Environment will go back to '$previous' (image $($content.session_hosts[$previous].image_version))."
-if ($env:GITHUB_OUTPUT) { "generation=$previous" | Add-Content $env:GITHUB_OUTPUT }

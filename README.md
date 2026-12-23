@@ -4,45 +4,75 @@ Terraform and GitHub Actions for an Azure Virtual Desktop (AVD) environment whos
 
 Hosts are never patched in place. Each month new hosts, built from a patched image, join the same host pool. They stay closed to users until they pass every check. Then the old hosts stop taking new sign-ins and are deleted once their last user has left.
 
-**Status:** the code passes its offline tests, but it has not been deployed to Azure yet. Prove it in the lab before using it for real users. See [Set up the lab](docs/lab.md).
+**Status:** the code passes its offline tests, but it has not been deployed to Azure yet. Prove it in test before using it for real users. See [Set up test](docs/test.md).
 
 ## Start here
 
 | You want to | Read |
 | --- | --- |
-| Try it cheaply, without Intune and other extras | [Set up the lab](docs/lab.md) |
-| Set up test and production | [Set up test and production](docs/production.md) |
+| Try it cheaply, without Intune and other extras | [Set up test](docs/test.md) |
+| Set up nonprod and production, and the production approval | [Set up nonprod and production](docs/production.md) |
 | Patch the hosts, roll back, or deal with a problem | [Monthly patching](docs/patching.md) |
 | Switch a feature on or off, or change sizes | [Settings](docs/settings.md) |
+
+## The pipeline
+
+Every change goes through one workflow, **Deploy**, in this order:
+
+```text
+checks > images > test > nonprod > production
+                  plan   plan      plan
+                  apply  apply     approval
+                                   apply
+```
+
+- Each environment uses its own `config/<environment>.tfvars`. The pipeline picks the file from the stage it is in.
+- An environment starts only after the one before it has succeeded. New hosts must have passed their checks, too.
+- Production waits for a required reviewer in GitHub between its plan and its apply. This needs GitHub Enterprise in a private repository. If the plan has changed since the approval, nothing is applied.
+- Environments that are off (`enabled = false`) are skipped. A stage without changes applies nothing and needs no approval.
+- A pull request runs the checks and shows the plans, and changes nothing.
 
 ## What is where
 
 | Folder | Contents |
 | --- | --- |
-| `environments/<name>/environment.json` | Settings and feature switches of one environment |
-| `environments/<name>/session-hosts.json` | Image version and number of hosts. The only file that changes when you patch |
-| `terraform/platform` | Network, profile storage, monitoring |
-| `terraform/avd-core` | Host pool, application group, workspace, autoscale |
+| `config/<environment>.tfvars` | Settings and feature switches of `test`, `nonprod`, `prod` and the shared `images` |
+| `config/<environment>.hosts.tfvars.json` | Image version and number of hosts. The only files that change when you patch |
+| `config/common.tfvars` | Settings that every environment shares |
+| `terraform/infrastructure` | Joins the modules for everything except the hosts |
 | `terraform/session-hosts` | The hosts, in two generations called blue and green |
 | `terraform/image-gallery` | The gallery that stores patched images |
+| `terraform/modules` | One module per component, listed below |
 | `image` | Packer build of the patched image. Add applications in `image/scripts/Install-Applications.ps1` |
-| `scripts` | Rollout, checks, draining and clean-up |
+| `scripts` | Planning, rollout, checks, draining and clean-up |
 | `bootstrap` | One-time setup of Azure and GitHub |
 
-## Workflows
+## Modules
+
+Most modules get their resources from [Azure Verified Modules](https://azure.github.io/Azure-Verified-Modules/indexes/terraform/), at a fixed version.
+
+| Module | Source |
+| --- | --- |
+| `host-pool`, `application-group`, `workspace`, `scaling-plan` | Azure Verified Modules for AVD |
+| `network` | Verified modules for the virtual network, security group and NAT gateway |
+| `profile-storage` | Verified modules for the storage account, private endpoint and private DNS zone |
+| `monitoring` | Verified modules for Log Analytics and the data collection rule |
+| `key-vault`, `image-gallery` | Verified modules for Key Vault and Compute Gallery |
+| `session-host` | Local code. The verified virtual machine module resets tags on every apply, and the rollout uses a tag to mark which hosts are closed |
+
+The verified AVD modules do not support version 5 of the `azurerm` provider yet, so the code uses version 4.
+
+## Other workflows
 
 | Workflow | Starts | Does |
 | --- | --- | --- |
-| Checks | Pull request | Formatting, validation, security scan, tests |
-| Infrastructure | Pull request, merge | Plans, then applies platform and AVD core |
-| Image build | Day after Patch Tuesday, or by hand | Builds and tests a patched image, proposes it for test |
+| Image build | Day after Patch Tuesday, or by hand | Builds and tests a patched image, then opens a pull request that rolls it out |
 | Propose rollout | By hand | Opens a pull request that sets a new image version |
-| Rollout | Merge of `session-hosts.json` | Adds, checks and opens new hosts, then drains old ones |
 | Retire old hosts | Every 4 hours | Warns remaining users, stops empty hosts, proposes their deletion |
 | Propose rollback | By hand | Opens a pull request that goes back to the previous hosts |
-| Sign out remaining users | By hand | The only workflow that ends sessions |
+| Sign out remaining users | By hand, no approval | The only workflow that ends sessions |
 | Drift check | Nightly | Reports differences between Azure and the code |
-| Destroy environment | By hand | Deletes an environment that allows it, such as the lab |
+| Destroy environment | By hand, no approval | Deletes an environment that has `allow_destroy = true`, such as test |
 
 ## What protects users
 

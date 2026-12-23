@@ -1,4 +1,4 @@
-# Builds a patched image the day after Patch Tuesday, then proposes it for the first gallery environment.
+# Builds a patched image the day after Patch Tuesday, then proposes it for the environments that use gallery images.
 name: Image build
 
 on:
@@ -13,8 +13,12 @@ permissions:
 concurrency: avd-image-build
 
 jobs:
+  config:
+    uses: ./.github/workflows/config.yml
+
   build:
-    if: vars.AVD_USE_GALLERY == 'true'
+    needs: config
+    if: contains(fromJSON(needs.config.outputs.enabled), 'images')
     runs-on: ubuntu-latest
     timeout-minutes: 330
     environment: images
@@ -22,15 +26,6 @@ jobs:
       contents: write
       id-token: write
       pull-requests: write
-    env:
-      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      ARM_USE_OIDC: "true"
-      FIRST_ENVIRONMENT: ${{ vars.AVD_FIRST_GALLERY_ENVIRONMENT || 'test' }}
     steps:
       - id: day
         run: |
@@ -44,19 +39,29 @@ jobs:
           ref: main
           token: ${{ secrets.AVD_BOT_TOKEN || github.token }}
       - if: steps.day.outputs.run == 'true'
-        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        uses: ./.github/actions/sign-in
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          environment: images
       - if: steps.day.outputs.run == 'true'
         uses: hashicorp/setup-packer@ce93c3c08a6c2ff2275bf4b54ff0d9a75f6c9789 # v3.4.0
         with:
           version: 1.16.3
-      - name: Build, publish and propose
+      - id: build
+        name: Build, test and publish
         if: steps.day.outputs.run == 'true'
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.AVD_BOT_TOKEN || github.token }}
           PACKER_GITHUB_API_TOKEN: ${{ github.token }}
-        run: ./scripts/Build-Image.ps1 -FirstEnvironment $env:FIRST_ENVIRONMENT
+        run: ./scripts/Build-Image.ps1
+      - id: propose
+        name: Propose it for every environment
+        if: steps.day.outputs.run == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: ./scripts/New-RolloutProposal.ps1 -GalleryVersion $env:VERSION -BodyFile "$env:RUNNER_TEMP/body.md"
+      - if: steps.propose.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AVD_BOT_TOKEN || github.token }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: bash ./scripts/new-change-request.sh "avd/rollout" "Patch session hosts with image $VERSION" "$RUNNER_TEMP/body.md"

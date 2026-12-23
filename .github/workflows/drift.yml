@@ -11,39 +11,29 @@ permissions:
   id-token: write
 
 jobs:
+  config:
+    uses: ./.github/workflows/config.yml
+
   drift:
-    # The one-time setup sets this variable. Until then there is nothing in Azure to work on.
-    if: vars.AVD_ENVIRONMENTS != ''
+    needs: config
+    if: needs.config.outputs.enabled != '[]'
     strategy:
       fail-fast: false
       matrix:
-        environment: ${{ fromJSON(vars.AVD_ENVIRONMENTS || '["lab"]') }}
-        stack: [platform, avd-core, session-hosts]
+        environment: ${{ fromJSON(needs.config.outputs.enabled) }}
     runs-on: ubuntu-latest
     environment: ${{ matrix.environment }}-operations
     env:
-      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      ARM_USE_OIDC: "true"
       ENVIRONMENT: ${{ matrix.environment }}
-      STACK: ${{ matrix.stack }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/terraform-init
+      - uses: ./.github/actions/sign-in
         with:
-          stack: ${{ matrix.stack }}
           environment: ${{ matrix.environment }}
-      - name: Compare
+      - id: plan
+        shell: pwsh
+        run: ./scripts/New-EnvironmentPlan.ps1 -Environment $env:ENVIRONMENT -NoLock
+      - if: steps.plan.outputs.changes == 'true'
         run: |
-          code=0
-          terraform -chdir="terraform/$STACK" plan -input=false -lock=false -no-color -detailed-exitcode -var="environment=$ENVIRONMENT" > plan.txt || code=$?
-          grep -E '^  # |^Plan:|^No changes|^Error' plan.txt || true
-          if [ "$code" = "2" ]; then
-            { echo "### Drift in $ENVIRONMENT / $STACK"; echo '```'; grep -E '^  # |^Plan:' plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::Azure does not match the code for $ENVIRONMENT / $STACK."
-          fi
-          exit "$code"
+          echo "::error::Azure does not match the code for $ENVIRONMENT. See the summary of this run."
+          exit 1

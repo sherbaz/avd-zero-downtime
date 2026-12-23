@@ -2,47 +2,35 @@ terraform {
   required_version = "~> 1.17.0"
 
   required_providers {
+    # The Azure Verified Modules for AVD do not support version 5 yet.
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = "~> 5.16.0"
+      version = "~> 4.81"
+    }
+    azapi = {
+      source  = "azure/azapi"
+      version = "~> 2.14"
     }
   }
 
-  # Values come from the workflow: resource group, account and container of the state store.
+  # Values come from config/<environment>.tfvars through the pipeline.
   backend "azurerm" {
     use_azuread_auth = true
   }
 }
 
 provider "azurerm" {
-  # Entra ID only. No storage account keys are used by Terraform.
+  subscription_id     = var.azure.subscription_id
+  tenant_id           = var.azure.tenant_id
   storage_use_azuread = true
 
-  features {
-    storage {
-      # The profile share is not reachable from GitHub, so manage it through Azure Resource Manager only.
-      data_plane_available = false
-    }
-  }
+  # The setup script registers the resource providers.
+  resource_provider_registrations = "none"
+
+  features {}
 }
 
-variable "environment" {
-  description = "Folder name under environments/."
-  type        = string
-}
-
-variable "environments_path" {
-  description = "Folder that holds the environments. Only the tests change it."
-  type        = string
-  default     = "../../environments"
-}
-
-module "settings" {
-  source            = "../modules/settings"
-  environment       = var.environment
-  environments_path = var.environments_path
-}
-
-locals {
-  s = module.settings.settings
+provider "azapi" {
+  subscription_id = var.azure.subscription_id
+  tenant_id       = var.azure.tenant_id
 }

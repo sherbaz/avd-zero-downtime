@@ -1,4 +1,4 @@
-# Deletes a whole environment. Works only where environment.json says "allow_destroy": true, such as the lab.
+# Deletes a whole environment. Works only where config/<environment>.tfvars says allow_destroy = true, such as test.
 name: Destroy environment
 
 on:
@@ -7,7 +7,9 @@ on:
       environment:
         description: Environment to delete
         required: true
-        default: lab
+        type: choice
+        options: [test, nonprod, prod]
+        default: test
       confirm:
         description: Type the environment name again
         required: true
@@ -21,44 +23,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment: ${{ inputs.environment }}
-    concurrency: avd-hosts-${{ inputs.environment }}
+    concurrency: avd-${{ inputs.environment }}
     env:
-      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      ARM_USE_OIDC: "true"
       ENVIRONMENT: ${{ inputs.environment }}
       CONFIRM: ${{ inputs.confirm }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check that this is allowed
-        run: |
-          [ "$ENVIRONMENT" = "$CONFIRM" ] || { echo "::error::The names do not match."; exit 1; }
-          [ "$(jq -r .allow_destroy "environments/${ENVIRONMENT}/environment.json")" = "true" ] || { echo "::error::allow_destroy is not true."; exit 1; }
-      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+      - name: Check the name
+        run: '[ "$ENVIRONMENT" = "$CONFIRM" ] || { echo "::error::The names do not match."; exit 1; }'
+      - uses: ./.github/actions/sign-in
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - uses: ./.github/actions/terraform-init
-        with: { stack: session-hosts, environment: "${{ inputs.environment }}" }
-      - uses: ./.github/actions/terraform-init
-        with: { stack: avd-core, environment: "${{ inputs.environment }}" }
-      - uses: ./.github/actions/terraform-init
-        with: { stack: platform, environment: "${{ inputs.environment }}" }
-      - name: Remove host records, so the host pool can be deleted
-        shell: pwsh
-        run: |
-          Import-Module ./scripts/AvdOps.psm1
-          $settings = Get-AvdSettings $env:ENVIRONMENT
-          if ((az group exists --name $settings.HostsGroup) -eq 'true') {
-            Get-SessionHosts $settings | ForEach-Object { Remove-HostRecords $settings $_ }
-          }
+          environment: ${{ inputs.environment }}
       - name: Destroy
-        run: |
-          for stack in session-hosts avd-core platform; do
-            terraform -chdir="terraform/$stack" destroy -input=false -auto-approve -var="environment=$ENVIRONMENT"
-          done
+        shell: pwsh
+        run: ./scripts/Remove-Environment.ps1 -Environment $env:ENVIRONMENT

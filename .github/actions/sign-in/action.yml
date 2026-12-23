@@ -1,0 +1,27 @@
+name: Sign in
+description: Installs Terraform, reads config/<environment>.tfvars, and signs in to that environment's Azure subscription.
+inputs:
+  environment:
+    description: File name under config/, without .tfvars.
+    required: true
+  identity:
+    description: deploy, or plan for read-only access.
+    default: deploy
+runs:
+  using: composite
+  steps:
+    - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      with:
+        terraform_version: 1.17.3
+        terraform_wrapper: false
+    - id: config
+      shell: pwsh
+      env:
+        CONFIG_ENVIRONMENT: ${{ inputs.environment }}
+        CONFIG_IDENTITY: ${{ inputs.identity }}
+      run: ./scripts/Read-Config.ps1 -Environment $env:CONFIG_ENVIRONMENT -Identity $env:CONFIG_IDENTITY
+    - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+      with:
+        client-id: ${{ steps.config.outputs.client_id }}
+        tenant-id: ${{ steps.config.outputs.tenant_id }}
+        subscription-id: ${{ steps.config.outputs.subscription_id }}

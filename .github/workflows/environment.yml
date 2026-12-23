@@ -1,0 +1,105 @@
+# One stage of the pipeline: plan, wait for an approval if asked, apply. Called by deploy.yml for each environment.
+name: Environment
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: File name under config/, without .tfvars
+        type: string
+        required: true
+      approval:
+        description: Whether the apply waits for an approval
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ inputs.environment }}
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      # For "images" the only stack is the gallery.
+      infrastructure: ${{ steps.plan.outputs.infrastructure_digest || steps.plan.outputs.image_gallery_digest }}
+      hosts: ${{ steps.plan.outputs.session_hosts_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/sign-in
+        with:
+          environment: ${{ inputs.environment }}
+      - id: plan
+        shell: pwsh
+        run: ./scripts/New-EnvironmentPlan.ps1 -Environment $env:ENVIRONMENT
+
+  approve:
+    name: Approve
+    needs: plan
+    if: inputs.approval && needs.plan.outputs.changes == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    # GitHub holds this job until a required reviewer approves. bootstrap/Initialize-Environment.ps1 sets the reviewers.
+    environment: ${{ inputs.environment }}-approval
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Make sure somebody had to approve
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/Test-Approval.ps1 -Environment $env:ENVIRONMENT
+
+  apply:
+    name: Apply
+    needs: [plan, approve]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.changes == 'true' &&
+      (needs.approve.result == 'success' || !inputs.approval)
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ inputs.environment }}
+    # One change at a time per environment. A newer waiting run replaces an older waiting one.
+    concurrency: avd-${{ inputs.environment }}
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      INFRASTRUCTURE: ${{ needs.plan.outputs.infrastructure }}
+      HOSTS: ${{ needs.plan.outputs.hosts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Stop if a newer change has been merged
+        run: |
+          git fetch --quiet origin main
+          if ! git diff --quiet "$GITHUB_SHA" origin/main -- terraform config/common.tfvars "config/$ENVIRONMENT.tfvars" "config/$ENVIRONMENT.hosts.tfvars.json"; then
+            echo "::error::A newer change to $ENVIRONMENT has been merged. Use the newer run of this pipeline."
+            exit 1
+          fi
+      - uses: ./.github/actions/sign-in
+        with:
+          environment: ${{ inputs.environment }}
+      - name: Apply, check, open and drain
+        shell: pwsh
+        run: ./scripts/Deploy-Environment.ps1 -Environment $env:ENVIRONMENT -ApprovedInfrastructure $env:INFRASTRUCTURE -ApprovedHosts $env:HOSTS
+      - name: Keep the check report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-checks-${{ inputs.environment }}-${{ github.run_attempt }}
+          path: reports/
+          retention-days: 90
+          if-no-files-found: ignore
