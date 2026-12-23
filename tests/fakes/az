@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Answers the Azure CLI calls that the scripts make, from the fake state."""
+import json
+import sys
+
+from common import GROUP, POOL, event, state, vm_id
+
+args = sys.argv[1:]
+
+
+def option(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+def rest(data, method, uri, body):
+    path = uri.replace("https://management.azure.com", "").split("?")[0]
+    vms = data["vms"]
+    if path == f"{GROUP}/providers/Microsoft.Compute/virtualMachines":
+        return {"value": [{"name": n, "id": vm_id(n), "tags": v["tags"], "properties": {"timeCreated": "2026-12-01T00:00:00Z"}} for n, v in vms.items()]}
+    if path == f"{POOL}/sessionHosts":
+        return {"value": [record(n, v) for n, v in vms.items() if v["registered"]]}
+    if path == POOL:
+        return {}
+    if path == f"{POOL}/retrieveRegistrationToken":
+        return {"token": "fake-token"}
+    if path.startswith(f"{POOL}/sessionHosts/"):
+        parts = path[len(f"{POOL}/sessionHosts/"):].split("/")
+        name, vm = parts[0], vms[parts[0]]
+        if len(parts) == 1 and method == "patch":
+            vm["allow"] = body["properties"]["allowNewSession"]
+            event(data, "open" if vm["allow"] else "close", name)
+            return {}
+        if len(parts) == 1 and method == "delete":
+            vm["registered"] = False
+            event(data, "unregister", name)
+            return None
+        if parts[1] == "userSessions" and len(parts) == 2:
+            return {"value": [{"name": f"hp/{name}/{i}", "id": f"{POOL}/sessionHosts/{name}/userSessions/{i}", "properties": {"sessionState": "Active"}} for i in range(vm["sessions"])]}
+        if parts[-1] == "sendMessage":
+            event(data, "message", name)
+            return None
+        if method == "delete":
+            vm["sessions"] -= 1
+            event(data, "sign-out", name)
+            return None
+    if path.endswith("/providers/Microsoft.Resources/tags/default"):
+        name = path.split("/virtualMachines/")[1].split("/")[0]
+        tags = vms[name]["tags"]
+        if method == "patch":
+            for key, value in body["properties"]["tags"].items():
+                if body["operation"] == "Merge":
+                    tags[key] = value
+                    if key == "avd-autoscale-exclude":
+                        event(data, "tag", name, value)
+                else:
+                    tags.pop(key, None)
+        return {"properties": {"tags": tags}}
+    if path.endswith("/extensions"):
+        return {"value": [{"name": "AADLoginForWindows", "properties": {"provisioningState": "Succeeded"}}]}
+    raise SystemExit(f"fake az: no answer for {method} {uri}")
+
+
+def record(name, vm):
+    up = vm["running"] and vm["rdp"]
+    return {"name": f"hp-tst-small/{name}", "properties": {
+        "status": "Available" if up else "Unavailable", "allowNewSession": vm["allow"], "sessions": vm["sessions"],
+        "sessionHostHealthCheckResults": [{"healthCheckName": "SxSStackListenerCheck", "healthCheckResult": "HealthCheckSucceeded" if up else "HealthCheckFailed"}]}}
+
+
+with state() as data:
+    if args[:2] == ["account", "show"]:
+        print("sub")
+    elif args[0] == "rest":
+        body = option("--body")
+        answer = rest(data, option("--method"), option("--uri"), json.load(open(body[1:])) if body else None)
+        if answer is not None:
+            print(json.dumps(answer))
+    elif args[0] == "vm":
+        name = option("--ids").split("/")[-1]
+        vm = data["vms"][name]
+        if args[1] == "run-command":
+            if "Enable-RemoteDesktop" in option("--scripts"):
+                if vm["allow"]:
+                    event(data, "UNSAFE-RDP", name)
+                vm["rdp"] = True
+                out = "Remote desktop is on."
+            else:
+                bad = data["bad"].get(name, 0) > 0
+                out = "AVDRESULT:" + json.dumps([{"n": "Patch level", "ok": not bad, "d": "old build" if bad else ""}])
+                event(data, "check", name, "failed" if bad else "passed")
+            print(json.dumps({"value": [{"code": "ComponentStatus/StdOut/succeeded", "message": out}, {"code": "ComponentStatus/StdErr/succeeded", "message": ""}]}))
+        else:
+            if args[1] == "restart" and vm["sessions"]:
+                event(data, "UNSAFE-RESTART", name)
+            vm["running"] = args[1] != "deallocate"
+            event(data, args[1], name)
+    else:
+        raise SystemExit(f"fake az: unknown command {args}")

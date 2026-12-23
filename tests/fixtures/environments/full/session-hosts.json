@@ -1,0 +1,7 @@
+{
+  "active_generation": "green",
+  "session_hosts": {
+    "blue": { "image_version": "2026.11.1", "count": 2 },
+    "green": { "image_version": "2026.12.2", "count": 4 }
+  }
+}

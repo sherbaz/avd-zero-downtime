@@ -1,0 +1,5 @@
+{
+  "prefix": "tst", "location": "australiaeast",
+  "users_group_object_id": "11111111-1111-1111-1111-111111111111",
+  "state": { "resource_group": "rg", "storage_account": "st", "container": "c" }
+}

@@ -1,0 +1,31 @@
+# Opens a pull request that sends users back to the previous hosts, while those still exist.
+name: Propose rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment
+        required: true
+        default: lab
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  propose:
+    runs-on: ubuntu-latest
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      GH_TOKEN: ${{ secrets.AVD_BOT_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ secrets.AVD_BOT_TOKEN || github.token }}
+      - shell: pwsh
+        run: ./scripts/Undo-Rollout.ps1 -Environment $env:ENVIRONMENT
+      - run: |
+          echo "Merging this starts, checks and opens the previous hosts, and then drains the new ones. Users stay signed in." > "$RUNNER_TEMP/body.md"
+          ./scripts/new-change-request.sh "$ENVIRONMENT" "avd/rollback-$ENVIRONMENT" "Roll back $ENVIRONMENT" "$RUNNER_TEMP/body.md"

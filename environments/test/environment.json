@@ -1,0 +1,55 @@
+{
+  "prefix": "avd",
+  "location": "australiaeast",
+  "users_group_object_id": "CHANGE-ME",
+  "state": {
+    "resource_group": "rg-avd-tfstate",
+    "storage_account": "CHANGE-ME",
+    "container": "tfstate-test"
+  },
+  "allow_destroy": false,
+  "promote_to": "prod",
+  "features": {
+    "intune": true,
+    "fslogix": true,
+    "private_networking": true,
+    "nat_gateway": true,
+    "zone_redundant": true,
+    "scaling_plan": true,
+    "monitoring": true,
+    "single_sign_on": true
+  },
+  "network": {
+    "address_space": "10.60.8.0/22",
+    "hosts_subnet": "10.60.8.0/23",
+    "private_endpoint_subnet": "10.60.10.0/27"
+  },
+  "image": {
+    "source": "gallery",
+    "gallery_name": "galavd",
+    "gallery_resource_group": "rg-avd-images",
+    "definition": "win11-avd"
+  },
+  "hosts": {
+    "vm_size": "Standard_D4as_v5",
+    "max_sessions": 10,
+    "time_zone": "AUS Eastern Standard Time",
+    "disconnected_timeout": 8
+  },
+  "scaling": {
+    "time_zone": "AUS Eastern Standard Time"
+  },
+  "rollout": {
+    "validation_timeout_minutes": 120,
+    "canary_watch_minutes": 30,
+    "rollback_window_hours": 48,
+    "warn_every_hours": 12,
+    "active_session_limit_hours": 72
+  },
+  "validation": {
+    "required_policies": [],
+    "applications": [
+      { "name": "Microsoft Edge", "path": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" }
+    ]
+  }
+}

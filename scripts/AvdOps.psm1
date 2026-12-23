@@ -1,0 +1,523 @@
+# Shared functions for the rollout, retire and sign-out workflows.
+# Everything talks to Azure through the Azure CLI, so the scripts also run on a laptop after "az login".
+
+$ErrorActionPreference = 'Stop'
+$script:RepoRoot = Split-Path $PSScriptRoot -Parent
+# The tests point this at their own settings.
+$script:SettingsRoot = if ($env:AVD_SETTINGS_ROOT) { $env:AVD_SETTINGS_ROOT } else { $script:RepoRoot }
+$script:LastLogin = Get-Date
+$script:AvdApi = '2024-04-03'
+$script:ComputeApi = '2024-07-01'
+$script:ExclusionTag = 'avd-autoscale-exclude'
+$script:GenerationTag = 'avd-generation'
+
+#region Settings
+
+function Get-AvdSettings {
+    # Reads the environment's settings and fills in the defaults that the scripts need.
+    param([Parameter(Mandatory)] [string] $Environment, [string] $Root = $script:SettingsRoot)
+
+    $path = Join-Path $Root "environments/$Environment/environment.json"
+    if (-not (Test-Path $path)) { throw "There is no environment called '$Environment'." }
+    $raw = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+
+    # Same defaults as terraform/modules/settings.
+    $features = @{ intune = $true; fslogix = $true; private_networking = $true; nat_gateway = $true
+        zone_redundant = $true; scaling_plan = $true; monitoring = $true; single_sign_on = $true }
+    $rollout = @{ validation_timeout_minutes = 120; canary_watch_minutes = 30; rollback_window_hours = 48
+        warn_every_hours = 12; active_session_limit_hours = 72 }
+    $validation = @{ required_policies = @(); applications = @() }
+    $image = @{ source = 'gallery'; gallery_name = 'galavd'; gallery_resource_group = 'rg-avd-images'
+        gallery_subscription = ''; definition = 'win11-avd'
+        publisher = 'MicrosoftWindowsDesktop'; offer = 'windows-11'; sku = 'win11-25h2-avd'
+        build_vm_size = 'Standard_D4as_v5'; replication_storage_type = 'Standard_ZRS' }
+
+    foreach ($pair in @(@('features', $features), @('rollout', $rollout), @('validation', $validation), @('image', $image))) {
+        $section, $defaults = $pair
+        if ($raw.ContainsKey($section)) { foreach ($key in $raw[$section].Keys) { $defaults[$key] = $raw[$section][$key] } }
+    }
+
+    $prefix = $raw.prefix
+    [pscustomobject]@{
+        Environment      = $Environment
+        Location         = $raw.location
+        Features         = $features
+        Rollout          = $rollout
+        Validation       = $validation
+        Image            = $image
+        PromoteTo        = $raw['promote_to']
+        AllowDestroy     = [bool]$raw['allow_destroy']
+        HostPool         = "hp-$prefix-$Environment"
+        CoreGroup        = "rg-$prefix-$Environment-core"
+        HostsGroup       = "rg-$prefix-$Environment-hosts"
+        PlatformGroup    = "rg-$prefix-$Environment-platform"
+        LogAnalyticsName = "log-$prefix-$Environment"
+        RolloutFile      = Join-Path $Root "environments/$Environment/session-hosts.json"
+    }
+}
+
+function Get-RolloutFile {
+    param([Parameter(Mandatory)] [string] $Path)
+    Get-Content $Path -Raw | ConvertFrom-Json -AsHashtable
+}
+
+function Set-RolloutFile {
+    param([Parameter(Mandatory)] [string] $Path, [Parameter(Mandatory)] $Content)
+    $ordered = [ordered]@{ active_generation = $Content.active_generation; session_hosts = [ordered]@{} }
+    foreach ($name in 'blue', 'green') {
+        $g = $Content.session_hosts[$name]
+        $ordered.session_hosts[$name] = [ordered]@{ image_version = $g.image_version; count = [int]$g.count }
+    }
+    ($ordered | ConvertTo-Json -Depth 5) + "`n" | Set-Content $Path -NoNewline
+}
+
+function New-RolloutContent {
+    # Puts a new image version on the idle generation and makes it the active one.
+    param([Parameter(Mandatory)] $Current, [Parameter(Mandatory)] [string] $ImageVersion, [int] $Count = 0)
+
+    $active = $Current.active_generation
+    $idle = if ($active -eq 'blue') { 'green' } else { 'blue' }
+    if ($Current.session_hosts[$active].image_version -eq $ImageVersion) { throw "Image version $ImageVersion is already active." }
+    if ([int]$Current.session_hosts[$idle].count -gt 0) {
+        throw "The previous rollout is not finished: '$idle' still has hosts. Let the retire workflow remove them first."
+    }
+    if ($Count -le 0) { $Count = [int]$Current.session_hosts[$active].count }
+
+    @{
+        active_generation = $idle
+        session_hosts     = @{
+            $active = $Current.session_hosts[$active]
+            $idle   = @{ image_version = $ImageVersion; count = $Count }
+        }
+    }
+}
+
+#endregion
+#region Azure and Graph calls
+
+function Update-AzLogin {
+    # GitHub's sign-in to Azure lasts about an hour. A rollout can take longer, so sign in again in time.
+    param([switch] $Force)
+    if (-not $env:ACTIONS_ID_TOKEN_REQUEST_URL -or -not $env:AZURE_CLIENT_ID) { return }
+    if (-not $Force -and ((Get-Date) - $script:LastLogin).TotalMinutes -lt 40) { return }
+
+    $uri = "$($env:ACTIONS_ID_TOKEN_REQUEST_URL)&audience=api://AzureADTokenExchange"
+    $token = (Invoke-RestMethod -Uri $uri -Headers @{ Authorization = "bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" }).value
+    $null = & az login --service-principal --username $env:AZURE_CLIENT_ID --tenant $env:AZURE_TENANT_ID `
+        --federated-token $token --allow-no-subscriptions --output none 2>&1
+    if ($LASTEXITCODE -ne 0) { throw 'Signing in to Azure again failed.' }
+    if ($env:AZURE_SUBSCRIPTION_ID) { & az account set --subscription $env:AZURE_SUBSCRIPTION_ID }
+    $script:LastLogin = Get-Date
+}
+
+function Invoke-Az {
+    # Runs one Azure CLI command and returns its output as text. Retries throttling and server errors.
+    param([Parameter(Mandatory)] [string[]] $Arguments, [int] $Attempts = 4)
+    Update-AzLogin
+    for ($attempt = 1; ; $attempt++) {
+        $errorFile = New-TemporaryFile
+        try {
+            $output = & az @Arguments 2>$errorFile
+            $code = $LASTEXITCODE
+            $message = Get-Content $errorFile -Raw
+        }
+        finally { Remove-Item $errorFile -Force }
+        if ($code -eq 0) { return ($output -join "`n") }
+        $transient = $message -match 'TooManyRequests|\b429\b|\b50[0234]\b|timed out|Connection (reset|aborted)|Conflict: another operation'
+        if (-not $transient -or $attempt -ge $Attempts) { throw "az $($Arguments[0..1] -join ' ') failed: $message" }
+        Start-Sleep -Seconds ([math]::Pow(2, $attempt) * 5)
+    }
+}
+
+function Invoke-Rest {
+    param(
+        [ValidateSet('GET', 'POST', 'PATCH', 'PUT', 'DELETE')] [string] $Method = 'GET',
+        [Parameter(Mandatory)] [string] $Uri,
+        $Body,
+        [string] $Resource
+    )
+    $arguments = @('rest', '--method', $Method.ToLower(), '--uri', $Uri, '--only-show-errors')
+    if ($Resource) { $arguments += '--resource', $Resource }
+    $bodyFile = $null
+    try {
+        if ($null -ne $Body) {
+            $bodyFile = New-TemporaryFile
+            $Body | ConvertTo-Json -Depth 10 | Set-Content $bodyFile
+            $arguments += '--body', "@$bodyFile", '--headers', 'Content-Type=application/json'
+        }
+        $text = Invoke-Az $arguments
+    }
+    finally { if ($bodyFile) { Remove-Item $bodyFile -Force } }
+    if ($text) { $text | ConvertFrom-Json }
+}
+
+function Invoke-RestList {
+    # Follows nextLink until every page has been read.
+    param([Parameter(Mandatory)] [string] $Uri, [string] $Resource)
+    while ($Uri) {
+        $page = Invoke-Rest -Uri $Uri -Resource $Resource
+        $page.value
+        $next = $page.PSObject.Properties['nextLink'] ?? $page.PSObject.Properties['@odata.nextLink']
+        $Uri = if ($next) { $next.Value } else { $null }
+    }
+}
+
+function Get-SubscriptionId {
+    if (-not $script:SubscriptionId) {
+        $script:SubscriptionId = (Invoke-Az @('account', 'show', '--query', 'id', '--output', 'tsv')).Trim()
+    }
+    $script:SubscriptionId
+}
+
+function Get-HostPoolPath {
+    param($Settings)
+    "/subscriptions/$(Get-SubscriptionId)/resourceGroups/$($Settings.CoreGroup)/providers/Microsoft.DesktopVirtualization/hostPools/$($Settings.HostPool)"
+}
+
+#endregion
+#region Hosts
+
+function Get-SessionHosts {
+    # Joins the VMs that Terraform created with their records in the AVD host pool.
+    param([Parameter(Mandatory)] $Settings)
+
+    $group = "/subscriptions/$(Get-SubscriptionId)/resourceGroups/$($Settings.HostsGroup)"
+    $vms = @(Invoke-RestList "https://management.azure.com$group/providers/Microsoft.Compute/virtualMachines?api-version=$script:ComputeApi")
+    $records = @(Invoke-RestList "https://management.azure.com$(Get-HostPoolPath $Settings)/sessionHosts?api-version=$script:AvdApi")
+
+    foreach ($vm in $vms | Where-Object { $_ }) {
+        $record = $records | Where-Object { $_ -and ($_.name -split '/')[-1].Split('.')[0] -eq $vm.name } | Select-Object -First 1
+        $tags = @{}
+        if ($vm.PSObject.Properties['tags'] -and $vm.tags) { $vm.tags.PSObject.Properties | ForEach-Object { $tags[$_.Name] = $_.Value } }
+        [pscustomobject]@{
+            Name            = $vm.name
+            VmId            = $vm.id
+            CreatedAt       = $vm.properties.timeCreated
+            Generation      = $tags[$script:GenerationTag]
+            State           = if ($tags[$script:ExclusionTag]) { $tags[$script:ExclusionTag] } else { 'open' }
+            ImageVersion    = $tags['avd-image-version']
+            Tags            = $tags
+            Registered      = [bool]$record
+            RecordName      = if ($record) { ($record.name -split '/')[-1] } else { $null }
+            Status          = if ($record) { $record.properties.status } else { 'NotRegistered' }
+            AllowNewSession = if ($record) { [bool]$record.properties.allowNewSession } else { $false }
+            Sessions        = if ($record) { [int]$record.properties.sessions } else { 0 }
+            HealthChecks    = if ($record) { @($record.properties.sessionHostHealthCheckResults) } else { @() }
+        }
+    }
+}
+
+function Set-VmTags {
+    param([Parameter(Mandatory)] [string] $VmId, [hashtable] $Set = @{}, [string[]] $Remove = @())
+    $uri = "https://management.azure.com$VmId/providers/Microsoft.Resources/tags/default?api-version=2021-04-01"
+    if ($Set.Count) { $null = Invoke-Rest -Method PATCH -Uri $uri -Body @{ operation = 'Merge'; properties = @{ tags = $Set } } }
+    if ($Remove.Count) {
+        $current = (Invoke-Rest -Uri $uri).properties.tags
+        $gone = @{}
+        foreach ($name in $Remove) { if ($current.PSObject.Properties[$name]) { $gone[$name] = $current.$name } }
+        if ($gone.Count) { $null = Invoke-Rest -Method PATCH -Uri $uri -Body @{ operation = 'Delete'; properties = @{ tags = $gone } } }
+    }
+}
+
+function Set-AllowNewSession {
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] [string] $RecordName, [Parameter(Mandatory)] [bool] $Allow)
+    $uri = "https://management.azure.com$(Get-HostPoolPath $Settings)/sessionHosts/${RecordName}?api-version=$script:AvdApi"
+    $null = Invoke-Rest -Method PATCH -Uri $uri -Body @{ properties = @{ allowNewSession = $Allow } }
+}
+
+function Close-SessionHost {
+    # The tag goes on first: without it, autoscale can switch drain mode off again.
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost, [Parameter(Mandatory)] [string] $State)
+    $tags = @{ $script:ExclusionTag = $State }
+    if ($State -eq 'draining' -and -not $SessionHost.Tags['avd-drained-at']) { $tags['avd-drained-at'] = ConvertTo-TagTime (Get-Date) }
+    Set-VmTags -VmId $SessionHost.VmId -Set $tags
+    if ($SessionHost.Registered) { Set-AllowNewSession $Settings $SessionHost.RecordName $false }
+}
+
+function Open-SessionHost {
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost)
+    Set-AllowNewSession $Settings $SessionHost.RecordName $true
+    Set-VmTags -VmId $SessionHost.VmId -Remove @($script:ExclusionTag, 'avd-drained-at', 'avd-emptied-at', 'avd-warned-at')
+}
+
+function Get-UserSessions {
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost)
+    if (-not $SessionHost.Registered) { return }
+    Invoke-RestList "https://management.azure.com$(Get-HostPoolPath $Settings)/sessionHosts/$($SessionHost.RecordName)/userSessions?api-version=$script:AvdApi" |
+        Where-Object { $_ } | ForEach-Object {
+            [pscustomobject]@{ Id = ($_.name -split '/')[-1]; State = $_.properties.sessionState; Path = $_.id }
+        }
+}
+
+function Send-SessionMessage {
+    param([Parameter(Mandatory)] $Session, [Parameter(Mandatory)] [string] $Title, [Parameter(Mandatory)] [string] $Body)
+    $uri = "https://management.azure.com$($Session.Path)/sendMessage?api-version=$script:AvdApi"
+    $null = Invoke-Rest -Method POST -Uri $uri -Body @{ messageTitle = $Title; messageBody = $Body }
+}
+
+function Remove-UserSession {
+    param([Parameter(Mandatory)] $Session)
+    $null = Invoke-Rest -Method DELETE -Uri "https://management.azure.com$($Session.Path)?api-version=$script:AvdApi&force=true"
+}
+
+function New-RegistrationToken {
+    # Valid for 4 hours. Only hosts created in this run use it.
+    param([Parameter(Mandatory)] $Settings)
+    $uri = "https://management.azure.com$(Get-HostPoolPath $Settings)"
+    $expires = (Get-Date).ToUniversalTime().AddHours(4).ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
+    $null = Invoke-Rest -Method PATCH -Uri "${uri}?api-version=$script:AvdApi" -Body @{
+        properties = @{ registrationInfo = @{ expirationTime = $expires; registrationTokenOperation = 'Update' } }
+    }
+    $token = (Invoke-Rest -Method POST -Uri "$uri/retrieveRegistrationToken?api-version=$script:AvdApi").token
+    if (-not $token) { throw 'AVD did not return a registration token.' }
+    if ($env:GITHUB_ACTIONS) { Write-Host "::add-mask::$token" }
+    $token
+}
+
+function Invoke-GuestScript {
+    param([Parameter(Mandatory)] [string] $VmId, [Parameter(Mandatory)] [string] $ScriptName, [string[]] $Parameters = @())
+    $file = Join-Path $script:RepoRoot "scripts/guest/$ScriptName"
+    $arguments = @('vm', 'run-command', 'invoke', '--ids', $VmId, '--command-id', 'RunPowerShellScript', '--scripts', "@$file", '--output', 'json')
+    if ($Parameters.Count) { $arguments += @('--parameters') + $Parameters }
+    $result = Invoke-Az $arguments | ConvertFrom-Json
+    $problem = @($result.value | Where-Object { $_.code -like '*StdErr*' } | ForEach-Object { $_.message }) -join ' '
+    $output = @($result.value | Where-Object { $_.code -like '*StdOut*' } | ForEach-Object { $_.message }) -join "`n"
+    [pscustomobject]@{ Output = $output; Error = $problem }
+}
+
+function Remove-HostRecords {
+    # Deletes the AVD, Entra ID and Intune records of hosts that Terraform is about to delete.
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost)
+
+    if ($SessionHost.Registered) {
+        $uri = "https://management.azure.com$(Get-HostPoolPath $Settings)/sessionHosts/$($SessionHost.RecordName)?api-version=$script:AvdApi"
+        $null = Invoke-Rest -Method DELETE -Uri $uri
+    }
+    # The directory clean-up needs the Graph permissions that come with the Intune feature.
+    if (-not $Settings.Features.intune) { return }
+    $graph = 'https://graph.microsoft.com'
+    $filter = [uri]::EscapeDataString("deviceName eq '$($SessionHost.Name)'")
+    foreach ($device in Invoke-RestList "$graph/v1.0/deviceManagement/managedDevices?`$filter=$filter" -Resource $graph) {
+        if ($device) { $null = Invoke-Rest -Method DELETE -Uri "$graph/v1.0/deviceManagement/managedDevices/$($device.id)" -Resource $graph }
+    }
+    $filter = [uri]::EscapeDataString("displayName eq '$($SessionHost.Name)'")
+    foreach ($device in Invoke-RestList "$graph/v1.0/devices?`$filter=$filter" -Resource $graph) {
+        if ($device) { $null = Invoke-Rest -Method DELETE -Uri "$graph/v1.0/devices/$($device.id)" -Resource $graph }
+    }
+}
+
+#endregion
+#region Validation
+
+function New-Check {
+    param([string] $Name, [bool] $Ok, [string] $Detail = '')
+    [pscustomobject]@{ Name = $Name; Ok = $Ok; Detail = $Detail }
+}
+
+function Get-MinimumBuild {
+    # The Windows build a host must have, taken from the image version it was made from.
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] [string] $ImageVersion)
+    if ($Settings.Image.source -eq 'marketplace') { return ($ImageVersion -split '\.')[0..1] -join '.' }
+
+    $subscription = if ($Settings.Image.gallery_subscription) { $Settings.Image.gallery_subscription } else { Get-SubscriptionId }
+    $path = "/subscriptions/$subscription/resourceGroups/$($Settings.Image.gallery_resource_group)/providers/Microsoft.Compute" +
+        "/galleries/$($Settings.Image.gallery_name)/images/$($Settings.Image.definition)/versions/$ImageVersion"
+    $tags = (Invoke-Rest -Uri "https://management.azure.com${path}?api-version=2023-07-03").tags
+    if (-not $tags -or -not $tags.os_build) { throw "Image version $ImageVersion has no os_build tag. Was it made by the image workflow?" }
+    $tags.os_build
+}
+
+function Test-Extensions {
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost)
+    $expected = @('AADLoginForWindows')
+    if ($Settings.Features.monitoring) { $expected += 'AzureMonitorWindowsAgent' }
+    $found = @(Invoke-RestList "https://management.azure.com$($SessionHost.VmId)/extensions?api-version=$script:ComputeApi" | Where-Object { $_ })
+    foreach ($name in $expected) {
+        $extension = $found | Where-Object name -EQ $name
+        $state = if ($extension) { $extension.properties.provisioningState } else { 'missing' }
+        New-Check "Extension: $name" ($state -eq 'Succeeded') $(if ($state -ne 'Succeeded') { "State is $state." })
+    }
+    foreach ($extension in $found | Where-Object { $_.name -notin $expected -and $_.properties.provisioningState -ne 'Succeeded' }) {
+        New-Check "Extension: $($extension.name)" $false "State is $($extension.properties.provisioningState)."
+    }
+}
+
+function Test-AvdHealth {
+    param([Parameter(Mandatory)] $SessionHost)
+    $failed = @($SessionHost.HealthChecks | Where-Object { $_ -and $_.healthCheckResult -eq 'HealthCheckFailed' } |
+            ForEach-Object { $_.healthCheckName })
+    $ok = $SessionHost.Status -eq 'Available' -and $failed.Count -eq 0
+    New-Check 'AVD health' $ok $(if (-not $ok) { "Status is $($SessionHost.Status). Failed checks: $(if ($failed) { $failed -join ', ' } else { 'none' })." })
+}
+
+function ConvertFrom-GuestOutput {
+    param([string] $Output, [string] $ErrorText)
+    if ($Output -notmatch 'AVDRESULT:(\[.*\])') { return New-Check 'Checks on the host' $false "The check script returned no result. $ErrorText" }
+    foreach ($item in $Matches[1] | ConvertFrom-Json) { New-Check $item.n $item.ok $item.d }
+}
+
+function Test-Guest {
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost, [Parameter(Mandatory)] [string] $MinimumBuild)
+    $config = @{ minimumBuild = $MinimumBuild; features = $Settings.Features; applications = @($Settings.Validation.applications) }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($config | ConvertTo-Json -Depth 5 -Compress)))
+    $result = Invoke-GuestScript $SessionHost.VmId 'Test-SessionHostGuest.ps1' @("Config=$encoded")
+    ConvertFrom-GuestOutput $result.Output $result.Error
+}
+
+function Test-PolicyReport {
+    # Turns Intune's per-device policy report into checks. Anything that is not clearly good counts as not passed.
+    param($Report, [string[]] $RequiredPolicies = @())
+    $columns = @($Report.Schema | ForEach-Object { $_.Column })
+    $nameAt = $columns.IndexOf('PolicyName')
+    $stateAt = $columns.IndexOf('PolicyStatus_loc')
+    if ($nameAt -lt 0 -or $stateAt -lt 0) { return New-Check 'Intune policies' $false 'Intune returned a report in an unexpected format.' }
+
+    $states = @{}
+    foreach ($row in $Report.Values) { $states["$($row[$nameAt])"] = "$($row[$stateAt])" }
+    $bad = @($states.GetEnumerator() | Where-Object { $_.Value -notin 'Succeeded', 'Success', 'Compliant', 'Not applicable' } |
+            ForEach-Object { "$($_.Key): $($_.Value)" })
+    $missing = @($RequiredPolicies | Where-Object { $_ -notin $states.Keys -or $states[$_] -eq 'Not applicable' } | ForEach-Object { "${_}: not applied" })
+    $problems = $bad + $missing
+    New-Check 'Intune policies' ($problems.Count -eq 0) ($problems -join '; ')
+}
+
+function Test-Intune {
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost)
+    $graph = 'https://graph.microsoft.com'
+    $filter = [uri]::EscapeDataString("deviceName eq '$($SessionHost.Name)'")
+    $device = @(Invoke-RestList "$graph/v1.0/deviceManagement/managedDevices?`$filter=$filter" -Resource $graph | Where-Object { $_ }) |
+        Sort-Object { [datetime]$_.enrolledDateTime } -Descending | Select-Object -First 1
+    if (-not $device) { return New-Check 'Intune device' $false 'Intune does not know this host yet.' }
+
+    $synced = [datetime]$device.lastSyncDateTime -gt [datetime]$SessionHost.CreatedAt
+    New-Check 'Intune check-in' $synced $(if (-not $synced) { 'The host has not checked in since it was built.' })
+    New-Check 'Intune compliance' ($device.complianceState -eq 'compliant') $(if ($device.complianceState -ne 'compliant') { "State is $($device.complianceState)." })
+
+    $types = 'Microsoft.Management.Services.Api.DeviceConfiguration', 'DeviceManagementConfigurationPolicy',
+        'DeviceConfigurationAdmxPolicy', 'Microsoft.Management.Services.Api.DeviceManagementIntent'
+    $typeFilter = ($types | ForEach-Object { "(PolicyBaseTypeName eq '$_')" }) -join ' or '
+    $report = Invoke-Rest -Method POST -Uri "$graph/beta/deviceManagement/reports/getConfigurationPoliciesReportForDevice" -Resource $graph -Body @{
+        select = @('PolicyName', 'PolicyStatus')
+        filter = "($typeFilter) and (IntuneDeviceId eq '$($device.id)')"
+        skip   = 0
+        top    = 200
+    }
+    Test-PolicyReport $report $Settings.Validation.required_policies
+}
+
+function Test-Logs {
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost)
+    $path = "/subscriptions/$(Get-SubscriptionId)/resourceGroups/$($Settings.PlatformGroup)/providers/Microsoft.OperationalInsights/workspaces/$($Settings.LogAnalyticsName)"
+    $result = Invoke-Rest -Method POST -Uri "https://api.loganalytics.io/v1$path/query" -Resource 'https://api.loganalytics.io' -Body @{
+        query = "Heartbeat | where TimeGenerated > ago(20m) and _ResourceId =~ '$($SessionHost.VmId)' | count"
+    }
+    $count = [int]$result.tables[0].rows[0][0]
+    New-Check 'Logs arriving' ($count -gt 0) $(if ($count -eq 0) { 'No heartbeat in Log Analytics in the last 20 minutes.' })
+}
+
+function Test-SessionHost {
+    # Every check for one host. An unexpected error counts as a failed check, never as a pass.
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost, [Parameter(Mandatory)] [string] $MinimumBuild)
+
+    $tests = [ordered]@{
+        'VM extensions'      = { Test-Extensions $Settings $SessionHost }
+        'AVD health'         = { Test-AvdHealth $SessionHost }
+        'Checks on the host' = { Test-Guest $Settings $SessionHost $MinimumBuild }
+    }
+    if ($Settings.Features.intune) { $tests['Intune'] = { Test-Intune $Settings $SessionHost } }
+    if ($Settings.Features.monitoring) { $tests['Logs arriving'] = { Test-Logs $Settings $SessionHost } }
+
+    foreach ($name in $tests.Keys) {
+        try { & $tests[$name] }
+        catch { New-Check $name $false $_.Exception.Message }
+    }
+}
+
+#endregion
+#region Decisions
+
+function Get-UnsafeChanges {
+    # Reads a Terraform plan and lists the changes that could interrupt users.
+    # A host may be changed or deleted only when it is closed to new sessions and has no sessions left.
+    param([Parameter(Mandatory)] $Plan, [object[]] $SessionHosts = @(), [switch] $AllowDestroy)
+
+    $protected = 'azurerm_virtual_desktop_host_pool', 'azurerm_virtual_desktop_application_group', 'azurerm_virtual_desktop_workspace',
+        'azurerm_storage_account', 'azurerm_storage_share', 'azurerm_virtual_network', 'azurerm_subnet', 'azurerm_shared_image',
+        'azurerm_shared_image_gallery', 'azurerm_resource_group'
+
+    foreach ($change in @($Plan.resource_changes | Where-Object { $_ })) {
+        $actions = @($change.change.actions)
+        if (-not ($actions -contains 'delete' -or $actions -contains 'update')) { continue }
+
+        if ($change.address -match '^module\.host\["(?<name>[^"]+)"\]') {
+            $name = $Matches.name
+            $target = $SessionHosts | Where-Object Name -EQ $name
+            if (-not $target) { continue }
+            if ($target.State -eq 'open' -or $target.AllowNewSession) { "$($change.address): $name is open to users." }
+            elseif ($target.Sessions -gt 0) { "$($change.address): $name still has $($target.Sessions) session(s)." }
+        }
+        elseif ($actions -contains 'delete' -and $change.type -in $protected -and -not $AllowDestroy) {
+            "$($change.address): this resource is protected and must not be deleted or replaced."
+        }
+    }
+}
+
+function Get-DeletedHosts {
+    param([Parameter(Mandatory)] $Plan)
+    foreach ($change in @($Plan.resource_changes | Where-Object { $_ })) {
+        if ($change.type -eq 'azurerm_windows_virtual_machine' -and @($change.change.actions) -contains 'delete' -and
+            $change.address -match '^module\.host\["(?<name>[^"]+)"\]') { $Matches.name }
+    }
+}
+
+function Get-RetireAction {
+    # Decides what to do with one draining host. Never returns a sign-out.
+    param([Parameter(Mandatory)] $SessionHost, [Parameter(Mandatory)] $Rollout, [datetime] $Now = (Get-Date).ToUniversalTime())
+
+    if ($SessionHost.State -eq 'retired') { return 'none' }
+    if ($SessionHost.State -ne 'draining') { return 'none' }
+    if ($SessionHost.AllowNewSession) { return 'close' }
+    if ($SessionHost.Sessions -eq 0) { return 'stop' }
+
+    $drainedAt = ConvertTo-Utc $SessionHost.Tags['avd-drained-at']
+    if ($drainedAt -and ($Now - $drainedAt).TotalHours -ge $Rollout.active_session_limit_hours) { return 'needs-approval' }
+    $warnedAt = ConvertTo-Utc $SessionHost.Tags['avd-warned-at']
+    if (-not $warnedAt -or ($Now - $warnedAt).TotalHours -ge $Rollout.warn_every_hours) { return 'warn' }
+    'wait'
+}
+
+function Test-GenerationRemovable {
+    # True when every host of the generation has been stopped for longer than the rollback window.
+    param([object[]] $SessionHosts, [Parameter(Mandatory)] [int] $WindowHours, [datetime] $Now = (Get-Date).ToUniversalTime())
+    if (-not $SessionHosts) { return $false }
+    foreach ($item in $SessionHosts) {
+        $emptiedAt = ConvertTo-Utc $item.Tags['avd-emptied-at']
+        if ($item.State -ne 'retired' -or -not $emptiedAt -or ($Now - $emptiedAt).TotalHours -lt $WindowHours) { return $false }
+    }
+    $true
+}
+
+# Times are stored in tags as Unix seconds. PowerShell would turn an ISO date in JSON into a local date object.
+function ConvertTo-Utc {
+    param([string] $Value)
+    if (-not $Value) { return $null }
+    [datetimeoffset]::FromUnixTimeSeconds([long]$Value).UtcDateTime
+}
+
+function ConvertTo-TagTime {
+    param([Parameter(Mandatory)] [datetime] $Time)
+    "$([datetimeoffset]::new($Time.ToUniversalTime()).ToUnixTimeSeconds())"
+}
+
+#endregion
+#region Output
+
+function Write-Summary {
+    param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Text)
+    Write-Host $Text
+    if ($env:GITHUB_STEP_SUMMARY) { $Text | Add-Content $env:GITHUB_STEP_SUMMARY }
+}
+
+#endregion
+
+Export-ModuleMember -Function *

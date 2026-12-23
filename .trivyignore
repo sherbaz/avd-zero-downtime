@@ -1,0 +1,2 @@
+# Key Vault holds only the break-glass local administrator password. It is protected by Entra ID and Azure RBAC.
+AVD-AZU-0013

@@ -1,0 +1,95 @@
+BeforeAll {
+    Import-Module (Join-Path $PSScriptRoot '../scripts/AvdOps.psm1') -Force
+
+    function New-TestHost {
+        param([string] $Name = 'h1', [string] $State = 'draining', [int] $Sessions = 0, [bool] $Allow = $false, [hashtable] $Tags = @{})
+        [pscustomobject]@{ Name = $Name; State = $State; Sessions = $Sessions; AllowNewSession = $Allow; Tags = $Tags; Status = 'Available'; HealthChecks = @() }
+    }
+    function New-TestPlan {
+        param([string] $Address, [string] $Type, [string[]] $Actions)
+        [pscustomobject]@{ resource_changes = @([pscustomobject]@{ address = $Address; type = $Type; change = [pscustomobject]@{ actions = $Actions } }) }
+    }
+}
+
+Describe 'Plan safety' {
+    BeforeAll { $address = 'module.host["h1"].azurerm_windows_virtual_machine.host'; $type = 'azurerm_windows_virtual_machine' }
+
+    It 'blocks <actions> on an open host' -ForEach @(@{ actions = @('delete') }, @{ actions = @('update') }, @{ actions = @('delete', 'create') }) {
+        Get-UnsafeChanges -Plan (New-TestPlan $address $type $actions) -SessionHosts (New-TestHost -State open -Allow $true) | Should -Match 'open to users'
+    }
+    It 'blocks deleting a draining host that still has users' {
+        Get-UnsafeChanges -Plan (New-TestPlan $address $type delete) -SessionHosts (New-TestHost -Sessions 2) | Should -Match '2 session'
+    }
+    It 'allows deleting an empty, closed host' {
+        Get-UnsafeChanges -Plan (New-TestPlan $address $type delete) -SessionHosts (New-TestHost -State retired) | Should -BeNullOrEmpty
+    }
+    It 'allows creating hosts' {
+        Get-UnsafeChanges -Plan (New-TestPlan $address $type create) | Should -BeNullOrEmpty
+    }
+    It 'protects the host pool and the profiles, unless destroying is allowed' {
+        $plan = New-TestPlan 'azurerm_storage_account.profiles[0]' 'azurerm_storage_account' delete
+        Get-UnsafeChanges -Plan $plan | Should -Match 'protected'
+        Get-UnsafeChanges -Plan $plan -AllowDestroy | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Looking after old hosts' {
+    BeforeAll {
+        $rollout = @{ warn_every_hours = 12; active_session_limit_hours = 72 }
+        $now = [datetime]::new(2026, 12, 20, 12, 0, 0, [DateTimeKind]::Utc)
+    }
+
+    It 'stops an empty host' { Get-RetireAction (New-TestHost) $rollout $now | Should -Be 'stop' }
+    It 'never touches an open host' { Get-RetireAction (New-TestHost -State open -Allow $true) $rollout $now | Should -Be 'none' }
+    It 'warns first, then waits' {
+        Get-RetireAction (New-TestHost -Sessions 1) $rollout $now | Should -Be 'warn'
+        Get-RetireAction (New-TestHost -Sessions 1 -Tags @{ 'avd-warned-at' = (ConvertTo-TagTime $now.AddHours(-2)) }) $rollout $now | Should -Be 'wait'
+    }
+    It 'asks for approval after the limit instead of signing users out' {
+        Get-RetireAction (New-TestHost -Sessions 1 -Tags @{ 'avd-drained-at' = (ConvertTo-TagTime $now.AddHours(-73)) }) $rollout $now | Should -Be 'needs-approval'
+    }
+    It 'keeps hosts until the rollback window has passed' {
+        $recent = New-TestHost -State retired -Tags @{ 'avd-emptied-at' = (ConvertTo-TagTime $now.AddHours(-10)) }
+        $past = New-TestHost -State retired -Tags @{ 'avd-emptied-at' = (ConvertTo-TagTime $now.AddHours(-49)) }
+        Test-GenerationRemovable @($past, $recent) 48 $now | Should -BeFalse
+        Test-GenerationRemovable @($past, $past) 48 $now | Should -BeTrue
+        Test-GenerationRemovable @() 48 $now | Should -BeFalse
+    }
+}
+
+Describe 'Choosing the next generation' {
+    BeforeAll { $current = @{ active_generation = 'blue'; session_hosts = @{ blue = @{ image_version = '1.0.0'; count = 3 }; green = @{ image_version = ''; count = 0 } } } }
+
+    It 'fills the idle generation and keeps the current one' {
+        $next = New-RolloutContent $current '1.1.0'
+        $next.active_generation | Should -Be 'green'
+        $next.session_hosts.green.count | Should -Be 3
+        $next.session_hosts.blue.count | Should -Be 3
+    }
+    It 'refuses while the previous rollout is unfinished' {
+        $busy = @{ active_generation = 'blue'; session_hosts = @{ blue = @{ image_version = '1.0.0'; count = 3 }; green = @{ image_version = '0.9.0'; count = 3 } } }
+        { New-RolloutContent $busy '1.1.0' } | Should -Throw '*not finished*'
+    }
+}
+
+Describe 'Reading check results' {
+    It 'treats missing output as a failure' { (ConvertFrom-GuestOutput -Output 'nothing' -ErrorText 'boom').Ok | Should -BeFalse }
+    It 'reads the results from a host' {
+        $checks = ConvertFrom-GuestOutput -Output 'AVDRESULT:[{"n":"A","ok":true,"d":""},{"n":"B","ok":false,"d":"bad"}]'
+        $checks.Count | Should -Be 2
+        ($checks | Where-Object { -not $_.Ok }).Name | Should -Be 'B'
+    }
+    It 'fails a host when Intune reports <state>' -ForEach @(@{ state = 'Error' }, @{ state = 'Conflict' }, @{ state = 'Pending' }, @{ state = '' }) {
+        $report = [pscustomobject]@{ Schema = @(@{ Column = 'PolicyName' }, @{ Column = 'PolicyStatus_loc' }); Values = @(, @('P', $state)) }
+        (Test-PolicyReport $report).Ok | Should -BeFalse
+    }
+    It 'passes good policies and fails when a required one is absent' {
+        $report = [pscustomobject]@{ Schema = @(@{ Column = 'PolicyName' }, @{ Column = 'PolicyStatus_loc' }); Values = @(@('P', 'Succeeded'), @('Q', 'Not applicable')) }
+        (Test-PolicyReport $report @('P')).Ok | Should -BeTrue
+        (Test-PolicyReport $report @('P', 'R')).Detail | Should -Match 'R: not applied'
+    }
+    It 'fails unhealthy hosts' {
+        $item = [pscustomobject]@{ Status = 'NeedsAssistance'; HealthChecks = @([pscustomobject]@{ healthCheckName = 'UrlsAccessibleCheck'; healthCheckResult = 'HealthCheckFailed' }) }
+        (Test-AvdHealth $item).Detail | Should -Match 'UrlsAccessibleCheck'
+    }
+}

@@ -1,0 +1,61 @@
+# Opens a pull request that moves an environment to a new image. Nothing changes in Azure until it is merged.
+name: Propose rollout
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment
+        required: true
+        default: lab
+      image_version:
+        description: Gallery version, marketplace version, or "latest" (marketplace only)
+        required: true
+        default: latest
+      count:
+        description: Number of hosts. 0 keeps the current number
+        required: true
+        default: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  propose:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: write
+      id-token: write
+      pull-requests: write
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ARM_USE_OIDC: "true"
+      ENVIRONMENT: ${{ inputs.environment }}
+      IMAGE_VERSION: ${{ inputs.image_version }}
+      HOST_COUNT: ${{ inputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ secrets.AVD_BOT_TOKEN || github.token }}
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - id: change
+        shell: pwsh
+        run: ./scripts/Set-ImageVersion.ps1 -Environment $env:ENVIRONMENT -ImageVersion $env:IMAGE_VERSION -Count $env:HOST_COUNT
+      - if: steps.change.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AVD_BOT_TOKEN || github.token }}
+          VERSION: ${{ steps.change.outputs.version }}
+        run: |
+          echo "Merging this adds hosts on image $VERSION to $ENVIRONMENT, checks them, and then drains the current ones." > "$RUNNER_TEMP/body.md"
+          ./scripts/new-change-request.sh "$ENVIRONMENT" "avd/rollout-$ENVIRONMENT" "Patch $ENVIRONMENT with image $VERSION" "$RUNNER_TEMP/body.md"

@@ -1,0 +1,49 @@
+# Reports differences between Azure and the code. Changes nothing.
+name: Drift check
+
+on:
+  schedule:
+    - cron: "40 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  drift:
+    # The one-time setup sets this variable. Until then there is nothing in Azure to work on.
+    if: vars.AVD_ENVIRONMENTS != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: ${{ fromJSON(vars.AVD_ENVIRONMENTS || '["lab"]') }}
+        stack: [platform, avd-core, session-hosts]
+    runs-on: ubuntu-latest
+    environment: ${{ matrix.environment }}-operations
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ARM_USE_OIDC: "true"
+      ENVIRONMENT: ${{ matrix.environment }}
+      STACK: ${{ matrix.stack }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/terraform-init
+        with:
+          stack: ${{ matrix.stack }}
+          environment: ${{ matrix.environment }}
+      - name: Compare
+        run: |
+          code=0
+          terraform -chdir="terraform/$STACK" plan -input=false -lock=false -no-color -detailed-exitcode -var="environment=$ENVIRONMENT" > plan.txt || code=$?
+          grep -E '^  # |^Plan:|^No changes|^Error' plan.txt || true
+          if [ "$code" = "2" ]; then
+            { echo "### Drift in $ENVIRONMENT / $STACK"; echo '```'; grep -E '^  # |^Plan:' plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Azure does not match the code for $ENVIRONMENT / $STACK."
+          fi
+          exit "$code"

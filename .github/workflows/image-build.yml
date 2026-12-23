@@ -1,0 +1,62 @@
+# Builds a patched image the day after Patch Tuesday, then proposes it for the first gallery environment.
+name: Image build
+
+on:
+  schedule:
+    # Every Wednesday at 14:00 UTC. The first step stops unless it follows the month's second Tuesday.
+    - cron: "0 14 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: avd-image-build
+
+jobs:
+  build:
+    if: vars.AVD_USE_GALLERY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    environment: images
+    permissions:
+      contents: write
+      id-token: write
+      pull-requests: write
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ARM_USE_OIDC: "true"
+      FIRST_ENVIRONMENT: ${{ vars.AVD_FIRST_GALLERY_ENVIRONMENT || 'test' }}
+    steps:
+      - id: day
+        run: |
+          day=$(date -u +%-d)
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] || { [ "$day" -ge 9 ] && [ "$day" -le 15 ]; }; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.day.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ secrets.AVD_BOT_TOKEN || github.token }}
+      - if: steps.day.outputs.run == 'true'
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - if: steps.day.outputs.run == 'true'
+        uses: hashicorp/setup-packer@ce93c3c08a6c2ff2275bf4b54ff0d9a75f6c9789 # v3.4.0
+        with:
+          version: 1.16.3
+      - name: Build, publish and propose
+        if: steps.day.outputs.run == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.AVD_BOT_TOKEN || github.token }}
+          PACKER_GITHUB_API_TOKEN: ${{ github.token }}
+        run: ./scripts/Build-Image.ps1 -FirstEnvironment $env:FIRST_ENVIRONMENT

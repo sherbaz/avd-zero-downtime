@@ -1,0 +1,7 @@
+{
+  "active_generation": "blue",
+  "session_hosts": {
+    "blue": { "image_version": "26200.9445.260905", "count": 1 },
+    "green": { "image_version": "", "count": 0 }
+  }
+}

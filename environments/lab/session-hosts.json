@@ -1,0 +1,13 @@
+{
+  "active_generation": "blue",
+  "session_hosts": {
+    "blue": {
+      "image_version": "CHANGE-ME",
+      "count": 1
+    },
+    "green": {
+      "image_version": "",
+      "count": 0
+    }
+  }
+}

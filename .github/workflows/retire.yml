@@ -1,0 +1,55 @@
+# Looks after old hosts. Never signs anyone out.
+name: Retire old hosts
+
+on:
+  schedule:
+    - cron: "17 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  retire:
+    # The one-time setup sets this variable. Until then there is nothing in Azure to work on.
+    if: vars.AVD_ENVIRONMENTS != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: ${{ fromJSON(vars.AVD_ENVIRONMENTS || '["lab"]') }}
+    runs-on: ubuntu-latest
+    # A separate GitHub environment without reviewers, so scheduled runs do not wait for an approval.
+    environment: ${{ matrix.environment }}-operations
+    concurrency: avd-hosts-${{ matrix.environment }}
+    permissions:
+      contents: write
+      id-token: write
+      pull-requests: write
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ARM_USE_OIDC: "true"
+      ENVIRONMENT: ${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ secrets.AVD_BOT_TOKEN || github.token }}
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - id: retire
+        shell: pwsh
+        run: ./scripts/Invoke-Retire.ps1 -Environment $env:ENVIRONMENT
+      - if: steps.retire.outputs.remove == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AVD_BOT_TOKEN || github.token }}
+        run: |
+          echo "The old hosts are empty, stopped, and past the rollback window. Merging this deletes them." > "$RUNNER_TEMP/body.md"
+          ./scripts/new-change-request.sh "$ENVIRONMENT" "avd/retire-$ENVIRONMENT" "Delete old hosts in $ENVIRONMENT" "$RUNNER_TEMP/body.md"
