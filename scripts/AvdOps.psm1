@@ -68,6 +68,8 @@ function Get-AvdSettings {
     # Lets Terraform read the tfvars files, so the defaults and checks exist only once, in variables.tf.
     param([Parameter(Mandatory)] [string] $Environment)
 
+    # Only reads settings, so its temporary folder is also needed in a dry run of the setup script.
+    $WhatIfPreference = $false
     $stack = @(Get-EnvironmentStacks $Environment)[0]
     $files = @(Get-VarFileArguments $Environment)
     $folder = Join-Path ([IO.Path]::GetTempPath()) "avd-settings-$([guid]::NewGuid())"
