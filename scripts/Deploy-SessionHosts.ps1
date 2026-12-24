@@ -9,7 +9,7 @@ Makes the session hosts match config/<environment>.hosts.tfvars.json without int
 4. Opens one host, watches it, then opens the rest.
 5. Drains the hosts of the other generation. Nobody is signed out.
 
-It can be run again at any point: hosts that are already open are left alone.
+It can be run again at any point: hosts that are already open are left alone, and unopened ones are made again.
 #>
 param(
     [Parameter(Mandatory)] [string] $Environment,
@@ -137,7 +137,15 @@ function Write-Report {
 function Get-FailedHosts { param($Results) @($Results.Keys | Where-Object { $Results[$_] | Where-Object { -not $_.Ok } }) }
 
 # --- 1 and 2: Terraform -----------------------------------------------------------------------
+# Hosts that an earlier run left unopened, because they failed or the run stopped. They may be switched off or
+# set up with older code, so they are made again.
+$leftOver = @(Get-ActiveHosts | Where-Object { $_.State -eq 'validating' -and $_.Sessions -eq 0 } | ForEach-Object { $_.Name })
 Update-Hosts -Approved $Approved
+$leftOver = @(Get-ActiveHosts | Where-Object { $_.State -eq 'validating' -and $_.Name -in $leftOver } | ForEach-Object { $_.Name })
+if ($leftOver) {
+    Write-Host "Making $($leftOver -join ', ') again, because an earlier run did not finish with it."
+    Update-Hosts -Replace $leftOver
+}
 
 # --- 3: checks --------------------------------------------------------------------------------
 $unopened = @(Get-ActiveHosts | Where-Object State -NE 'open')
