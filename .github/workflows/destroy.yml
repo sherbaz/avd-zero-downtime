@@ -34,6 +34,7 @@ jobs:
       - uses: ./.github/actions/sign-in
         with:
           environment: ${{ inputs.environment }}
+          private_settings: ${{ secrets.AVD_PRIVATE_SETTINGS }}
       - name: Destroy
         shell: pwsh
         run: ./scripts/Remove-Environment.ps1 -Environment $env:ENVIRONMENT

@@ -173,6 +173,8 @@ module "login" {
 
 # Joins Entra ID, and enrols in Intune when that feature is on.
 resource "azurerm_virtual_machine_extension" "entra_join" {
+  count = var.entra_join ? 1 : 0
+
   name                       = "AADLoginForWindows"
   virtual_machine_id         = azurerm_windows_virtual_machine.host.id
   publisher                  = "Microsoft.Azure.ActiveDirectory"

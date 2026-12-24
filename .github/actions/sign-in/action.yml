@@ -7,6 +7,9 @@ inputs:
   identity:
     description: deploy, or plan for read-only access.
     default: deploy
+  private_settings:
+    description: The secret AVD_PRIVATE_SETTINGS, when the IDs are not in the tfvars file.
+    default: ""
 runs:
   using: composite
   steps:
@@ -19,6 +22,7 @@ runs:
       env:
         CONFIG_ENVIRONMENT: ${{ inputs.environment }}
         CONFIG_IDENTITY: ${{ inputs.identity }}
+        CONFIG_PRIVATE_SETTINGS: ${{ inputs.private_settings }}
       run: ./scripts/Read-Config.ps1 -Environment $env:CONFIG_ENVIRONMENT -Identity $env:CONFIG_IDENTITY
     - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
       with:

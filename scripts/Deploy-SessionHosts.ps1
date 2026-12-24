@@ -121,7 +121,7 @@ function Write-Report {
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')
     @{ environment = $Environment; generation = $active; image_version = $rollout.session_hosts[$active].image_version
         minimum_build = $minimumBuild; checked_at = (Get-Date).ToUniversalTime().ToString('o'); hosts = $Results } |
-        ConvertTo-Json -Depth 6 | Set-Content (Join-Path $ReportFolder "validation-$Environment-$stamp.json")
+        ConvertTo-Json -Depth 6 | ForEach-Object { Hide-PrivateText $_ } | Set-Content (Join-Path $ReportFolder "validation-$Environment-$stamp.json")
 
     Write-Summary "### $Title"
     Write-Summary ''
@@ -171,7 +171,7 @@ if ($unopened) {
         do {
             Start-Sleep -Seconds $PollSeconds
             $now = Get-ActiveHosts | Where-Object Name -EQ $first.Name
-            $health = Test-AvdHealth $now
+            $health = Test-AvdHealth $now -NotJoined:(-not $settings.Features.entra_join)
             if (-not $health.Ok) {
                 Close-SessionHost $settings $now 'validating'
                 throw "$($first.Name) became unhealthy and was closed again. $($health.Detail) Users are still on the current hosts."
@@ -197,6 +197,7 @@ foreach ($item in Get-SessionHosts $settings | Where-Object { $_.Generation -ne 
 
 Write-Summary ''
 Write-Summary "**$active** is active with $($open.Count) open host(s) on image $($rollout.session_hosts[$active].image_version)."
+if (-not $settings.Features.entra_join) { Write-Summary 'The hosts are not joined to a directory, so users cannot connect to them.' }
 if ($toDrain) {
     $sessions = ($toDrain | Measure-Object Sessions -Sum).Sum
     Write-Summary "Draining $($toDrain.Count) old host(s) with $sessions session(s). Those users keep working until they sign out."

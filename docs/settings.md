@@ -19,10 +19,16 @@ Set these to `true` or `false` under `features`. In test they are all off. In no
 | `monitoring` | No logs, and the log check is skipped | Nothing |
 | `single_sign_on` | Users enter their password a second time | The single sign-on step in the same guide |
 | `shared_storage` | No shared drives | The profile storage steps 1 to 3 in the same guide, for this storage account too |
+| `entra_join` | Hosts join no directory, and **users cannot connect**. See below | A directory where hosts may be added as devices |
 
 After you turn `intune` on, run the setup script again to grant the extra permissions.
 
-These checks always run, whatever the switches say: VM extensions, patch level, pending restart, Entra ID join, Defender, required addresses, applications and AVD health.
+**Without a directory join.** Azure Virtual Desktop needs joined hosts, so it shows a host that is not joined as `Unavailable`. With `entra_join = false` the pipeline accepts that, and still runs every other check. Use it to test building, checking, replacing and rolling back hosts where you may not add devices to the directory. It cannot test sign-in, or that users keep working during a rollout.
+
+- `intune`, `fslogix`, `single_sign_on` and `shared_storage` must be off too, and production refuses it.
+- Choose before the first hosts are created. To change it later, run **Destroy environment** and deploy again. Otherwise, turning it on also joins the hosts that are already there, and the pipeline refuses to turn it off while joined hosts are open.
+
+These checks always run, whatever the switches say: VM extensions, patch level, pending restart, Entra ID join (or no join, when `entra_join` is off), Defender, required addresses, applications and AVD health.
 
 ## Other settings
 
@@ -82,3 +88,15 @@ To let a group read the passwords, add it to `password_readers` under `role_assi
 ## Secrets
 
 GitHub stores no Azure password. Terraform state also contains the hosts' administrator passwords. State is protected by Entra ID, and each environment has its own container. The identity that plans pull requests can read that state, so let only trusted people push branches.
+
+## Keep IDs out of a public repository
+
+The tenant, subscription and client IDs are not passwords, but they show whose Azure you use. In a public repository, run the setup script with `-HideIds`:
+
+- The IDs go to `config/<environment>.private.tfvars` on your computer. Git ignores that file. `config/<environment>.tfvars` keeps `CHANGE-ME`.
+- The script stores the file as the secret `AVD_PRIVATE_SETTINGS` in the GitHub environments, and the pipeline reads it from there.
+- The logs, run summaries and check reports show `***` instead. That also covers the names of the Key Vault and storage accounts, because Azure tells anyone who asks which tenant those belong to.
+
+Every other setting may be in the private file too, such as `users_object_ids` or the IDs under `existing`. A setting there replaces the whole setting of the same name in the other file. After a change, run the setup script again to update the secret. Before you add your own output to a script, use `Write-Summary` or `Hide-PrivateText`.
+
+Use `-HideIds` from the first run. IDs that were pushed once stay in the Git history. Resource names, host names, network ranges and your GitHub name remain visible.

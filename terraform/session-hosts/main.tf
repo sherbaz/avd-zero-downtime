@@ -81,6 +81,7 @@ module "host" {
     marketplace_image = var.image.source == "gallery" ? null : { publisher = var.image.publisher, offer = var.image.offer, sku = var.image.sku }
   }
 
+  entra_join              = local.features.entra_join
   intune                  = local.features.intune
   monitoring              = local.features.monitoring
   data_collection_rule_id = local.infrastructure.data_collection_rule_id

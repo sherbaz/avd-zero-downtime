@@ -32,5 +32,6 @@ jobs:
       - uses: ./.github/actions/sign-in
         with:
           environment: ${{ inputs.environment }}
+          private_settings: ${{ secrets.AVD_PRIVATE_SETTINGS }}
       - shell: pwsh
         run: ./scripts/Invoke-SignOut.ps1 -Environment $env:ENVIRONMENT -NoticeMinutes $env:NOTICE

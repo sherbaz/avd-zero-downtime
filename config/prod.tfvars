@@ -5,7 +5,7 @@ environment = "prod"
 # Off until the setup script has prepared Azure. The pipeline skips an environment that is off.
 enabled = false
 
-# Filled in by bootstrap/Initialize-Environment.ps1. None of it is secret.
+# Filled in by bootstrap/Initialize-Environment.ps1. None of it is secret. With -HideIds it stays CHANGE-ME here.
 azure = {
   tenant_id        = "CHANGE-ME"
   subscription_id  = "CHANGE-ME"
@@ -42,6 +42,7 @@ features = {
   monitoring         = true
   single_sign_on     = true
   shared_storage     = false
+  entra_join         = true
 }
 
 network = {

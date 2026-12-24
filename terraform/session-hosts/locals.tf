@@ -11,6 +11,7 @@ locals {
     monitoring         = true  # Log Analytics, Azure Monitor Agent, diagnostics
     single_sign_on     = true  # Entra ID single sign-on to the desktop
     shared_storage     = false # File shares for data that must outlast the hosts
+    entra_join         = true  # Join hosts to Entra ID. Without it, users cannot connect
   }, var.features)
 
   suffix = "${var.prefix}-${var.environment}"

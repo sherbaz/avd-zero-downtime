@@ -5,7 +5,7 @@ environment = "test"
 # Off until the setup script has prepared Azure. The pipeline skips an environment that is off.
 enabled = false
 
-# Filled in by bootstrap/Initialize-Environment.ps1. None of it is secret.
+# Filled in by bootstrap/Initialize-Environment.ps1. None of it is secret. With -HideIds it stays CHANGE-ME here.
 azure = {
   tenant_id        = "CHANGE-ME"
   subscription_id  = "CHANGE-ME"
@@ -43,6 +43,10 @@ features = {
   monitoring         = false
   single_sign_on     = false
   shared_storage     = false
+
+  # Hosts stay outside the directory, and nobody can sign in to a desktop. To change this once there are hosts,
+  # destroy the environment and deploy it again.
+  entra_join = false
 }
 
 network = {

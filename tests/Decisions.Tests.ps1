@@ -110,5 +110,22 @@ Describe 'Reading check results' {
     It 'fails unhealthy hosts' {
         $item = [pscustomobject]@{ Status = 'NeedsAssistance'; HealthChecks = @([pscustomobject]@{ healthCheckName = 'UrlsAccessibleCheck'; healthCheckResult = 'HealthCheckFailed' }) }
         (Test-AvdHealth $item).Detail | Should -Match 'UrlsAccessibleCheck'
+        (Test-AvdHealth $item -NotJoined).Ok | Should -BeFalse
+    }
+    It 'accepts a host that is not joined only when that is intended and nothing else is wrong' {
+        $join = [pscustomobject]@{ healthCheckName = 'DomainJoinedCheck'; healthCheckResult = 'HealthCheckFailed' }
+        $other = [pscustomobject]@{ healthCheckName = 'SxSStackListenerCheck'; healthCheckResult = 'HealthCheckFailed' }
+        $item = [pscustomobject]@{ Status = 'Unavailable'; HealthChecks = @($join) }
+        (Test-AvdHealth $item).Ok | Should -BeFalse
+        (Test-AvdHealth $item -NotJoined).Ok | Should -BeTrue
+        foreach ($status in 'Shutdown', 'Upgrading', 'NeedsAssistance') {
+            $item.Status = $status
+            (Test-AvdHealth $item -NotJoined).Ok | Should -BeFalse
+        }
+        $item.Status = 'Unavailable'
+        $item.HealthChecks = @($join, $other)
+        (Test-AvdHealth $item -NotJoined).Ok | Should -BeFalse
+        $item.HealthChecks = @()
+        (Test-AvdHealth $item -NotJoined).Ok | Should -BeFalse
     }
 }
