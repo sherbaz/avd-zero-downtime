@@ -42,7 +42,7 @@ These checks always run, whatever the switches say: VM extensions, patch level, 
 | `users_object_ids` | Single users who get a desktop too. Meant for a lab |
 | `existing.*`, `role_assignments.*` | See [Use what you already have](existing.md) |
 | `hosts.disconnected_timeout` | Hours before a disconnected session is signed out |
-| `rollout.validation_timeout_minutes` | How long new hosts may take to pass |
+| `rollout.validation_timeout_minutes` | How long new hosts may take to pass. Allow at least 30: Windows may ask for up to 3 more restarts, at least 8 minutes apart |
 | `rollout.canary_watch_minutes` | How long the first new host is watched |
 | `rollout.rollback_window_hours` | How long old hosts are kept after they are empty |
 | `rollout.warn_every_hours` | How often users on old hosts are reminded |
