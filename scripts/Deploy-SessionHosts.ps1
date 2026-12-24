@@ -16,7 +16,9 @@ param(
     # Fingerprint of the approved changes. The rollout stops if the plan is different now.
     [string] $Approved = '',
     [string] $ReportFolder = 'reports',
-    [int] $PollSeconds = 60
+    [int] $PollSeconds = 60,
+    # How long a new host is left alone after a restart, before it gets another one.
+    [double] $SettleMinutes = 8
 )
 
 $ErrorActionPreference = 'Stop'
@@ -103,8 +105,11 @@ function Start-Hosts {
 
 function Test-Hosts {
     # Repeats the checks until every host passes or time runs out. Returns the last results per host.
-    # Windows sometimes asks for another restart after the first one, for example when it removes a feature.
+    # Windows sometimes asks for another restart after the first one, for example when it removes a feature. If that
+    # comes within a few minutes, while Windows is still finishing its own work, it can go on asking after every start.
     $restarts = @{}
+    $restartedAt = @{}
+    $startedAt = Get-Date
     $deadline = (Get-Date).AddMinutes([double]$settings.Rollout.validation_timeout_minutes)
     $results = [ordered]@{}
     while ($true) {
@@ -113,10 +118,12 @@ function Test-Hosts {
             $results[$item.Name] = @(Test-SessionHost $settings $item $minimumBuild)
             $failed = @($results[$item.Name] | Where-Object { -not $_.Ok })
             Write-Host "$($item.Name): $(if ($failed) { "waiting for $($failed.Name -join ', ')" } else { 'passed' })"
-            if ($failed.Name -contains 'No restart pending' -and -not $item.AllowNewSession -and $item.Sessions -eq 0 -and $restarts[$item.Name] -lt 3) {
+            if ($failed.Name -contains 'No restart pending' -and -not $item.AllowNewSession -and $item.Sessions -eq 0 -and $restarts[$item.Name] -lt 3 -and
+                ((Get-Date) - ($restartedAt[$item.Name] ?? $startedAt)).TotalMinutes -ge $SettleMinutes) {
                 $restarts[$item.Name]++
                 Write-Host "Restarting $($item.Name), because Windows asks for it."
                 $null = Invoke-Az @('vm', 'restart', '--ids', $item.VmId)
+                $restartedAt[$item.Name] = Get-Date
             }
         }
         $open = @($results.Keys | Where-Object { $results[$_] | Where-Object { -not $_.Ok } })

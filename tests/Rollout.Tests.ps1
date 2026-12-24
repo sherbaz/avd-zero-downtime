@@ -23,7 +23,7 @@ BeforeAll {
     }
     function Get-World { Get-Content $env:FAKE_STATE -Raw | ConvertFrom-Json -AsHashtable }
     function Edit-World { param([scriptblock] $Change) $w = Get-World; & $Change $w; $w | ConvertTo-Json -Depth 8 | Set-Content $env:FAKE_STATE }
-    function Invoke-Deploy { & (Join-Path $repo 'scripts/Deploy-SessionHosts.ps1') -Environment small -PollSeconds 1 -ReportFolder (Join-Path $TestDrive 'reports') *>&1 | Out-Null }
+    function Invoke-Deploy { param([double] $SettleMinutes = 0) & (Join-Path $repo 'scripts/Deploy-SessionHosts.ps1') -Environment small -PollSeconds 1 -SettleMinutes $SettleMinutes -ReportFolder (Join-Path $TestDrive 'reports') *>&1 | Out-Null }
     function Invoke-Plan {
         # Returns what the plan job passes on to the approval and the apply.
         Set-Content $env:GITHUB_OUTPUT ''
@@ -123,6 +123,18 @@ Describe 'A patch cycle' {
         @($world.events | Where-Object { $_ -eq "create $slow" }).Count | Should -Be 1
         @($world.events | Where-Object { $_ -eq "restart $slow" }).Count | Should -Be 2
         $world.vms[$slow].allow | Should -BeTrue
+        Assert-NothingUnsafe
+    }
+
+    It 'gives a new host time to settle before another restart' {
+        Set-Rollout green '26200.1.1' 2 '26200.2.1' 2
+        $slow = 'tstsg' + [Convert]::ToHexString([Security.Cryptography.SHA1]::HashData([Text.Encoding]::UTF8.GetBytes('26200.2.1'))).ToLower().Substring(0, 4) + '01'
+        Edit-World { param($w) $w.pending = @{ $slow = 2 } }
+        # The checks last 3 seconds here, so the time to settle never ends. The rebuilt host gets its own first restart.
+        Invoke-Deploy -SettleMinutes 1
+        $events = @((Get-World).events)
+        $first = $events[0..($events.IndexOf("delete $slow"))]
+        @($first | Where-Object { $_ -eq "restart $slow" }).Count | Should -Be 1
         Assert-NothingUnsafe
     }
 
