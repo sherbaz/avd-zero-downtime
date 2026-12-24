@@ -71,6 +71,8 @@ elif args[0] == "apply":
             data["infrastructure"] = True
             event(data, "infrastructure")
         for name in plan["delete"]:
+            if not data["vms"][name]["running"]:
+                sys.exit("OperationNotAllowed: Cannot modify extensions in the VM when the VM is not running.")
             if data["vms"][name]["sessions"] or data["vms"][name]["registered"]:
                 event(data, "UNSAFE-DELETE", name)
             del data["vms"][name]

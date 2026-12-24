@@ -15,7 +15,9 @@ foreach ($stack in $stacks) { Initialize-Stack $settings $stack }
 
 # Host records go first, so the host pool can be deleted.
 if ((Invoke-Az @('group', 'exists', '--name', $settings.HostsGroup)).Trim() -eq 'true') {
-    Get-SessionHosts $settings | ForEach-Object { Remove-HostRecords $settings $_ }
+    $hosts = @(Get-SessionHosts $settings)
+    foreach ($item in $hosts) { Remove-HostRecords $settings $item }
+    Start-DeletedHosts $hosts
 }
 foreach ($stack in $stacks) {
     Invoke-Terraform $stack (@('destroy', '-input=false', '-auto-approve', '-lock-timeout=5m') + @(Get-VarFileArguments $Environment))
