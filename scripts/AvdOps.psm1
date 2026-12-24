@@ -369,6 +369,15 @@ function Remove-HostRecords {
     }
 }
 
+function Start-DeletedHosts {
+    # Azure refuses to delete the run command and extensions of a stopped VM, and Terraform deletes those before the VM.
+    # Call this after Remove-HostRecords: without a record, a host that runs again cannot receive users.
+    param([object[]] $SessionHosts = @())
+    if (-not $SessionHosts) { return }
+    Write-Host "Starting $($SessionHosts.Name -join ', ') so that Azure can delete them."
+    $null = Invoke-Az (@('vm', 'start', '--ids') + @($SessionHosts.VmId))
+}
+
 #endregion
 #region Validation
 

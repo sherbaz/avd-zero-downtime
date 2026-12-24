@@ -81,7 +81,14 @@ with state() as data:
     elif args[0] == "vm":
         name = option("--ids").split("/")[-1]
         vm = data["vms"][name]
-        if args[1] == "run-command":
+        if args[1] == "start":
+            # Accepts several IDs.
+            for each in (i.split("/")[-1] for i in args[args.index("--ids") + 1:] if i.startswith("/")):
+                data["vms"][each]["running"] = True
+                event(data, "start", each)
+        elif args[1] == "run-command":
+            if not vm["running"]:
+                raise SystemExit("OperationNotAllowed: the VM is not running.")
             if "Enable-RemoteDesktop" in option("--scripts"):
                 if vm["allow"]:
                     event(data, "UNSAFE-RDP", name)

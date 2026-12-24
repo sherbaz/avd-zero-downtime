@@ -34,7 +34,7 @@ $minimumBuild = Get-MinimumBuild $settings $rollout.session_hosts[$active].image
 
 function Update-Hosts {
     # Plan, safety check, clean-up of old records, apply.
-    param([string[]] $Replace = @(), [string] $Approved = '')
+    param([string[]] $Replace = @(), [string] $Approved = '', [string[]] $Ignore = @())
 
     $env:TF_VAR_registration_token = New-RegistrationToken $settings
     $planFile = Join-Path ([IO.Path]::GetTempPath()) "avd-$Environment.tfplan"
@@ -48,14 +48,14 @@ function Update-Hosts {
         $unsafe = @(Get-UnsafeChanges -Plan $plan -SessionHosts $hosts)
         if ($unsafe) { throw "Stopped before changing anything, because this would interrupt users:`n$($unsafe -join "`n")" }
 
-        foreach ($name in @(Get-DeletedHosts $plan)) {
-            $target = $hosts | Where-Object Name -EQ $name
-            if ($target) { Write-Host "Removing the records of $name."; Remove-HostRecords $settings $target }
-        }
+        $names = @(Get-DeletedHosts $plan)
+        $deleted = @($hosts | Where-Object Name -In $names)
+        foreach ($item in $deleted) { Write-Host "Removing the records of $($item.Name)."; Remove-HostRecords $settings $item }
+        Start-DeletedHosts $deleted
 
         $watcher = Start-Process pwsh -ArgumentList '-NoProfile', '-File', (Join-Path $PSScriptRoot 'Keep-NewHostsClosed.ps1'), '-Environment', $Environment -PassThru -NoNewWindow
         Invoke-Terraform 'session-hosts' @('apply', '-input=false', '-lock-timeout=5m', $planFile)
-        Wait-ForClosedHosts
+        Wait-ForClosedHosts $Ignore
     }
     finally {
         if ($watcher -and -not $watcher.HasExited) { $watcher.Kill() }
@@ -69,9 +69,10 @@ function Get-ActiveHosts { @(Get-SessionHosts $settings | Where-Object Generatio
 
 function Wait-ForClosedHosts {
     # Every unopened host must be registered and closed before its remote desktop is switched on.
+    param([string[]] $Ignore = @())
     $deadline = (Get-Date).AddMinutes(20)
     while ($true) {
-        $new = @(Get-ActiveHosts | Where-Object State -EQ 'validating')
+        $new = @(Get-ActiveHosts | Where-Object { $_.State -eq 'validating' -and $_.Name -notin $Ignore })
         foreach ($item in $new) {
             if ($item.Sessions -gt 0) { throw "$($item.Name) received a user before it was checked. It stays closed. Investigate before trying again." }
             if ($item.Registered -and $item.AllowNewSession) { Set-AllowNewSession $settings $item.RecordName $false }
@@ -140,7 +141,7 @@ function Get-FailedHosts { param($Results) @($Results.Keys | Where-Object { $Res
 # Hosts that an earlier run left unopened, because they failed or the run stopped. They may be switched off or
 # set up with older code, so they are made again.
 $leftOver = @(Get-ActiveHosts | Where-Object { $_.State -eq 'validating' -and $_.Sessions -eq 0 } | ForEach-Object { $_.Name })
-Update-Hosts -Approved $Approved
+Update-Hosts -Approved $Approved -Ignore $leftOver
 $leftOver = @(Get-ActiveHosts | Where-Object { $_.State -eq 'validating' -and $_.Name -in $leftOver } | ForEach-Object { $_.Name })
 if ($leftOver) {
     Write-Host "Making $($leftOver -join ', ') again, because an earlier run did not finish with it."
