@@ -101,4 +101,4 @@ foreach ($app in @($settings.applications)) {
     }
 }
 
-Write-Output ('AVDRESULT:' + (ConvertTo-Json -InputObject @($checks) -Compress))
+Write-Output ('AVDRESULT:' + (ConvertTo-Json -InputObject $checks.ToArray() -Compress))

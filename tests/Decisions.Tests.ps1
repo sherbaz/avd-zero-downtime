@@ -98,6 +98,19 @@ Describe 'Reading check results' {
         $checks.Count | Should -Be 2
         ($checks | Where-Object { -not $_.Ok }).Name | Should -Be 'B'
     }
+    It 'gets results from the real check script' {
+        # Stand-ins for the Windows parts. The script itself runs as it does on a host.
+        function dsregcmd.exe { 'AzureAdJoined : NO' }
+        function Test-NetConnection { $true }
+        function Get-MpComputerStatus { [pscustomobject]@{ AntivirusEnabled = $true; RealTimeProtectionEnabled = $true; AntivirusSignatureAge = 463 } }
+        function Get-ItemProperty { [pscustomobject]@{ Stage = 'registered'; CurrentBuildNumber = '26200'; UBR = 9725 } }
+        $config = @{ minimumBuild = '26200.9725'; features = @{ entra_join = $false }; applications = @(@{ name = 'Gone'; path = '/does/not/exist' }) } | ConvertTo-Json -Depth 5
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($config))
+        $output = & (Join-Path $PSScriptRoot '../scripts/guest/Test-SessionHostGuest.ps1') -Config $encoded
+        $checks = ConvertFrom-GuestOutput -Output $output
+        $checks.Count | Should -Be 7
+        ($checks | Where-Object { -not $_.Ok }).Name | Should -Be @('Defender', 'App: Gone')
+    }
     It 'fails a host when Intune reports <state>' -ForEach @(@{ state = 'Error' }, @{ state = 'Conflict' }, @{ state = 'Pending' }, @{ state = '' }) {
         $report = [pscustomobject]@{ Schema = @(@{ Column = 'PolicyName' }, @{ Column = 'PolicyStatus_loc' }); Values = @(, @('P', $state)) }
         (Test-PolicyReport $report).Ok | Should -BeFalse

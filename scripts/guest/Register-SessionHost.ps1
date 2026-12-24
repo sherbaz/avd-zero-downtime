@@ -56,6 +56,14 @@ try {
     # 2. No self-patching: a host must never restart under its users. Patches come with the next image.
     Set-RegistryValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoUpdate' 1
 
+    # Defender still has to keep its signatures current. Left to itself, it relies on the automatic updates that are off now.
+    # Those in the image can be months old, so they are also updated now. The checks decide whether the result is good enough.
+    Set-MpPreference -SignatureUpdateInterval 4
+    for ($i = 1; $i -le 3; $i++) {
+        try { Update-MpSignature; break }
+        catch { Write-Warning "Updating the Defender signatures, attempt ${i}: $_"; Start-Sleep -Seconds 30 }
+    }
+
     # 3. Sign out sessions that have been disconnected for too long. Active sessions are never limited.
     $timeoutMs = [int]$DisconnectedTimeoutHours * 3600000
     Set-RegistryValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' 'MaxDisconnectionTime' $timeoutMs

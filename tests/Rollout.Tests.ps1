@@ -200,11 +200,14 @@ Describe 'One stage of the pipeline' {
         Set-Rollout green '26200.1.1' 2 '26200.2.1' 2
         Edit-World { param($w) $w.bad['tstsg' + [Convert]::ToHexString([Security.Cryptography.SHA1]::HashData([Text.Encoding]::UTF8.GetBytes('26200.2.1'))).ToLower().Substring(0, 4) + '01'] = 9 }
         { Invoke-Apply (Invoke-Plan) } | Should -Throw '*stay closed*'
-        Edit-World { param($w) $w.bad = @{} }
+        # Someone may have switched the failed host off. It is made again, so that does not matter.
+        $new = @(Get-HostsOf (Get-World) green)
+        Edit-World { param($w) $w.bad = @{}; $w.vms[$new[0]].running = $false; $w.events = @() }
         $plan = Invoke-Plan
         $plan.changes | Should -Be 'true'
         Invoke-Apply $plan
         $world = Get-World
+        $new | ForEach-Object { $world.events | Should -Contain "create $_" }
         Get-HostsOf $world green | ForEach-Object { $world.vms[$_].allow | Should -BeTrue }
         Get-HostsOf $world blue | ForEach-Object { $world.vms[$_].allow | Should -BeFalse }
         Assert-NothingUnsafe
