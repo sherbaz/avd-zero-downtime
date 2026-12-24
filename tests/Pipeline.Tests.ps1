@@ -127,6 +127,14 @@ Describe 'The setup script' {
         Grant-Role 'id-1' 'Contributor' '/subscriptions/x'
         $leftToYou | Should -Be 'Contributor | object ID id-1 | /subscriptions/x'
     }
+    It 'waits until the directory knows a new identity' {
+        $az = [Collections.Generic.List[string]]::new()
+        function Start-Sleep { }
+        function Invoke-Az { param($Arguments) $az.Add($Arguments[2]); if ($az.Count -eq 1) { throw 'Cannot find user or service principal in graph database.' } }
+        $assignRoles = $true
+        Grant-Role 'id-1' 'Contributor' '/subscriptions/x'
+        $az | Should -Be @('list', 'list', 'create')
+    }
     It 'may assign every role that Terraform assigns, and no other' {
         $script = Get-Content (Join-Path $repo 'bootstrap/Initialize-Environment.ps1') -Raw
         $allowed = [regex]::Matches($script, "(?m)^    '([^']+)' = '[0-9a-f-]{36}'") | ForEach-Object { $_.Groups[1].Value }
