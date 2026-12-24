@@ -13,6 +13,7 @@ Hosts are never patched in place. Each month new hosts, built from a patched ima
 | Try it cheaply, without Intune and other extras | [Set up test](docs/test.md) |
 | Set up nonprod and production, and the production approval | [Set up nonprod and production](docs/production.md) |
 | Patch the hosts, roll back, or deal with a problem | [Monthly patching](docs/patching.md) |
+| Add your own checks for new hosts, in PowerShell or sh | [Your own validation scripts](docs/validation.md) |
 | Switch a feature on or off, change sizes, add drives | [Settings](docs/settings.md) |
 | Use an existing network, resource group or other resource, and choose role assignments | [Use what you already have](docs/existing.md) |
 
@@ -46,6 +47,7 @@ checks > images > test > nonprod > production
 | `terraform/modules` | One module per component, listed below |
 | `image` | Packer build of the patched image. Add applications in `image/scripts/Install-Applications.ps1` |
 | `scripts` | Planning, rollout, checks, draining and clean-up |
+| `validation` | Your own checks for new hosts, with templates |
 | `bootstrap` | One-time setup of Azure and GitHub |
 
 ## Modules

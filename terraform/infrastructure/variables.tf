@@ -384,8 +384,45 @@ variable "validation" {
       path         = string
       test_command = optional(string)
     })), [])
+    scripts = optional(list(object({
+      name            = string
+      file            = string
+      run_on          = optional(string, "host")
+      timeout_minutes = optional(number, 5)
+      settings        = optional(map(string), {})
+    })), [])
   })
   default = {}
+
+  validation {
+    condition     = alltrue([for s in var.validation.scripts : contains(["host", "runner"], s.run_on)])
+    error_message = "run_on of a validation script must be \"host\" or \"runner\"."
+  }
+
+  validation {
+    condition     = alltrue([for s in var.validation.scripts : can(regex("^([A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\\.(ps1|sh)$", s.file))])
+    error_message = "file of a validation script must be the path of a .ps1 or .sh file inside the validation folder, such as \"Test-FileServer.ps1\"."
+  }
+
+  validation {
+    condition     = alltrue([for s in var.validation.scripts : s.run_on == "runner" || endswith(s.file, ".ps1")])
+    error_message = "Hosts run Windows, which has no sh. Use a .ps1 file, or set run_on to \"runner\"."
+  }
+
+  validation {
+    condition     = length(distinct([for s in var.validation.scripts : s.name])) == length(var.validation.scripts)
+    error_message = "Every validation script needs its own name."
+  }
+
+  validation {
+    condition     = alltrue([for s in var.validation.scripts : s.timeout_minutes > 0 && s.timeout_minutes <= 30])
+    error_message = "timeout_minutes of a validation script must be more than 0, and 30 at most."
+  }
+
+  validation {
+    condition     = alltrue(flatten([for s in var.validation.scripts : [for key in keys(s.settings) : can(regex("^[A-Za-z][A-Za-z0-9_]*$", key))]]))
+    error_message = "The settings of a validation script become environment variables, so their names may hold only letters, digits and underscores."
+  }
 }
 
 variable "active_generation" {

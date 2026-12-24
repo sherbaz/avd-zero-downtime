@@ -96,6 +96,24 @@ run "production_without_a_join_is_refused" {
   expect_failures = [var.features]
 }
 
+run "sh_script_on_a_host_is_refused" {
+  command = plan
+  variables {
+    environment = "script"
+    validation  = { scripts = [{ name = "a", file = "a.sh" }] }
+  }
+  expect_failures = [var.validation]
+}
+
+run "script_outside_the_folder_is_refused" {
+  command = plan
+  variables {
+    environment = "script"
+    validation  = { scripts = [{ name = "a", file = "../a.ps1" }] }
+  }
+  expect_failures = [var.validation]
+}
+
 run "misspelled_switch_is_refused" {
   command = plan
   variables {

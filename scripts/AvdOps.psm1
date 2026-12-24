@@ -339,7 +339,7 @@ function New-RegistrationToken {
 
 function Invoke-GuestScript {
     param([Parameter(Mandatory)] [string] $VmId, [Parameter(Mandatory)] [string] $ScriptName, [string[]] $Parameters = @())
-    $file = Join-Path $script:RepoRoot "scripts/guest/$ScriptName"
+    $file = if ([IO.Path]::IsPathRooted($ScriptName)) { $ScriptName } else { Join-Path $script:RepoRoot "scripts/guest/$ScriptName" }
     $arguments = @('vm', 'run-command', 'invoke', '--ids', $VmId, '--command-id', 'RunPowerShellScript', '--scripts', "@$file", '--output', 'json')
     if ($Parameters.Count) { $arguments += @('--parameters') + $Parameters }
     $result = Invoke-Az $arguments | ConvertFrom-Json
@@ -443,6 +443,91 @@ function Test-Guest {
     ConvertFrom-GuestOutput $result.Output $result.Error
 }
 
+function Get-ValidationScripts {
+    # The customer's own checks from validation.scripts, for one place: "host" or "runner".
+    param([Parameter(Mandatory)] $Settings, [ValidateSet('host', 'runner')] [string] $RunOn)
+    foreach ($item in @($Settings.Validation.scripts | Where-Object { $_ -and (-not $RunOn -or $_.run_on -eq $RunOn) })) {
+        $path = Join-Path $script:RepoRoot "validation/$($item.file)"
+        if (-not (Test-Path $path -PathType Leaf)) { throw "The validation script '$($item.name)' names validation/$($item.file), which does not exist." }
+        [pscustomobject]@{ Name = $item.name; Path = $path; RunOn = $item.run_on; TimeoutSeconds = [int]([double]$item.timeout_minutes * 60); Settings = $item.settings }
+    }
+}
+
+function Get-ScriptVariables {
+    # What a custom script finds in its environment variables.
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost, [Parameter(Mandatory)] $Script)
+    $variables = @{
+        AVD_ENVIRONMENT    = $Settings.Environment
+        AVD_HOST_NAME      = $SessionHost.Name
+        AVD_HOST_POOL      = $Settings.HostPool
+        AVD_RESOURCE_GROUP = $Settings.HostsGroup
+        AVD_IMAGE_VERSION  = "$($SessionHost.ImageVersion)"
+    }
+    foreach ($key in @($Script.Settings.Keys)) { $variables[$key] = "$($Script.Settings[$key])" }
+    $variables
+}
+
+function Test-HostScripts {
+    # Runs the customer's scripts on a host, in one run command because each of those takes about half a minute.
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost)
+    $scripts = @(Get-ValidationScripts $Settings 'host')
+    if (-not $scripts) { return }
+    $jobs = @($scripts | ForEach-Object {
+            @{ name = $_.Name; seconds = $_.TimeoutSeconds; variables = Get-ScriptVariables $Settings $SessionHost $_
+                content = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.Path)) }
+        })
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $jobs -Depth 5 -Compress)))
+
+    # The scripts travel inside the file, because the parameters of a run command are limited in length.
+    $file = Join-Path ([IO.Path]::GetTempPath()) "avd-scripts-$([guid]::NewGuid()).ps1"
+    try {
+        (Get-Content (Join-Path $script:RepoRoot 'scripts/guest/Invoke-ValidationScripts.ps1') -Raw).Replace('__JOBS__', $encoded) | Set-Content $file
+        $result = Invoke-GuestScript $SessionHost.VmId $file
+    }
+    finally { Remove-Item $file -Force -ErrorAction SilentlyContinue }
+    $checks = @(ConvertFrom-GuestOutput $result.Output $result.Error)
+    $checks
+    if ($checks.Count -eq $scripts.Count) { return }
+    New-Check 'Validation scripts' $false "Results came back for $($checks.Count) of $($scripts.Count) scripts."
+}
+
+function Test-RunnerScripts {
+    # Runs the customer's scripts here, once for each host, with the pipeline's sign-in to Azure.
+    param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost)
+    foreach ($item in Get-ValidationScripts $Settings 'runner') {
+        Update-AzLogin
+        $start = [Diagnostics.ProcessStartInfo]::new($(if ($item.Path -like '*.sh') { 'bash' } else { 'pwsh' }))
+        if ($item.Path -like '*.sh') { $start.ArgumentList.Add($item.Path) }
+        else {
+            # Turns an error into a message on one line. The host does the same.
+            $command = "try { & '$($item.Path -replace "'", "''")'; if (`$?) { exit 0 }; exit [math]::Max(1, `$LASTEXITCODE) } catch { `$_.Exception.Message; exit 1 }"
+            '-NoProfile', '-NonInteractive', '-Command', $command | ForEach-Object { $start.ArgumentList.Add($_) }
+        }
+        $start.WorkingDirectory = $script:RepoRoot
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $variables = Get-ScriptVariables $Settings $SessionHost $item
+        foreach ($key in $variables.Keys) { $start.Environment[$key] = $variables[$key] }
+
+        $process = [Diagnostics.Process]::Start($start)
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $problem = $process.StandardError.ReadToEndAsync()
+        $finished = $process.WaitForExit($item.TimeoutSeconds * 1000)
+        if (-not $finished) { $process.Kill($true); $process.WaitForExit() }
+        # Something that the script left running in the background can keep the output open.
+        $null = [Threading.Tasks.Task]::WaitAll(@($output, $problem), 5000)
+        # Normal output comes last, because its last line is the message.
+        $lines = @(@($problem, $output) | Where-Object IsCompleted | ForEach-Object { $_.Result -split "`r?`n" } | Where-Object { $_.Trim() })
+        $lines | ForEach-Object { Write-Host "  $($item.Name): $(Hide-PrivateText $_)" }
+
+        $detail = if (-not $finished) { "It did not finish in $($item.TimeoutSeconds) seconds." }
+        elseif ($process.ExitCode -ne 0) { "$(if ($lines) { $lines[-1].Trim() } else { 'It wrote no message.' }) (exit code $($process.ExitCode))" }
+        else { "$(if ($lines) { $lines[-1].Trim() })" }
+        if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) }
+        New-Check "Script: $($item.Name)" ($finished -and $process.ExitCode -eq 0) $detail
+    }
+}
+
 function Test-PolicyReport {
     # Turns Intune's per-device policy report into checks. Anything that is not clearly good counts as not passed.
     param($Report, [string[]] $RequiredPolicies = @())
@@ -505,9 +590,16 @@ function Test-SessionHost {
     if ($Settings.Features.intune) { $tests['Intune'] = { Test-Intune $Settings $SessionHost } }
     if ($Settings.Features.monitoring) { $tests['Logs arriving'] = { Test-Logs $Settings $SessionHost } }
 
-    foreach ($name in $tests.Keys) {
-        try { & $tests[$name] }
-        catch { New-Check $name $false $_.Exception.Message }
+    $results = @(foreach ($name in $tests.Keys) {
+            try { & $tests[$name] }
+            catch { New-Check $name $false $_.Exception.Message }
+        })
+    $results
+    # The customer's own scripts run on a host that is otherwise ready, so they do not have to wait for anything.
+    if ($results | Where-Object { -not $_.Ok }) { return }
+    foreach ($place in 'Test-HostScripts', 'Test-RunnerScripts') {
+        try { & $place $Settings $SessionHost }
+        catch { New-Check 'Validation scripts' $false $_.Exception.Message }
     }
 }
 

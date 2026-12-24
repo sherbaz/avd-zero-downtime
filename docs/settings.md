@@ -49,6 +49,7 @@ These checks always run, whatever the switches say: VM extensions, patch level, 
 | `rollout.active_session_limit_hours` | When you are told that old hosts still have users |
 | `validation.required_policies` | Intune policies a host must have, by name |
 | `validation.applications` | Applications a host must have: `name`, `path`, and optionally `test_command` |
+| `validation.scripts` | Your own checks. See [Add your own validation scripts](validation.md) |
 | `enabled` | Whether the pipeline deploys the environment. The setup script turns it on |
 | `approvers` | Who approves production: GitHub users, or teams as `organisation/team`. Run the setup script again after a change |
 | `scaling.*` | Times when autoscale adds and removes hosts, and the share of hosts that always runs |

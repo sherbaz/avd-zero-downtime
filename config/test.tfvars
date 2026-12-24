@@ -140,4 +140,11 @@ validation = {
   applications = [
     { name = "Microsoft Edge", path = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" },
   ]
+
+  # Your own scripts from the validation folder. See docs/validation.md. Test runs the templates, one of each kind.
+  scripts = [
+    { name = "Print service", file = "templates/Host.ps1", run_on = "host", settings = { SERVICE = "Spooler" } },
+    { name = "VM size", file = "templates/Runner.ps1", run_on = "runner", settings = { EXPECTED_SIZE = "Standard_B2as_v2" } },
+    { name = "Desktop web page", file = "templates/runner.sh", run_on = "runner", settings = { URL = "https://windows.cloud.microsoft" } },
+  ]
 }
