@@ -145,6 +145,7 @@ module "host_pool" {
   location            = var.location
   tags                = local.tags
   max_sessions        = var.hosts.max_sessions
+  time_zone           = var.hosts.time_zone
   single_sign_on      = local.features.single_sign_on
   log_analytics       = local.features.monitoring ? { workspace_id = module.monitoring[0].workspace_id } : null
 }

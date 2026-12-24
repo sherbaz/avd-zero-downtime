@@ -19,6 +19,11 @@ variable "max_sessions" {
   type        = number
 }
 
+variable "time_zone" {
+  description = "Windows name of the time zone for the updates of the AVD agent."
+  type        = string
+}
+
 variable "single_sign_on" {
   type = bool
 }
