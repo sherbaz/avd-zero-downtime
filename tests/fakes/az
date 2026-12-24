@@ -18,7 +18,7 @@ def rest(data, method, uri, body):
     if path == f"{GROUP}/providers/Microsoft.Compute/virtualMachines":
         return {"value": [{"name": n, "id": vm_id(n), "tags": v["tags"], "properties": {"timeCreated": "2026-12-01T00:00:00Z"}} for n, v in vms.items()]}
     if path == f"{POOL}/sessionHosts":
-        return {"value": [record(n, v) for n, v in vms.items() if v["registered"]]}
+        return {"value": [record(n, v, data.get("unjoined")) for n, v in vms.items() if v["registered"]]}
     if path == POOL:
         return {}
     if path == f"{POOL}/retrieveRegistrationToken":
@@ -56,15 +56,18 @@ def rest(data, method, uri, body):
                     tags.pop(key, None)
         return {"properties": {"tags": tags}}
     if path.endswith("/extensions"):
+        if data.get("unjoined"):
+            return {"value": []}
         return {"value": [{"name": "AADLoginForWindows", "properties": {"provisioningState": "Succeeded"}}]}
     raise SystemExit(f"fake az: no answer for {method} {uri}")
 
 
-def record(name, vm):
+def record(name, vm, unjoined):
     up = vm["running"] and vm["rdp"]
+    join = [{"healthCheckName": "DomainJoinedCheck", "healthCheckResult": "HealthCheckFailed"}] if unjoined else []
     return {"name": f"hp-tst-small/{name}", "properties": {
-        "status": "Available" if up else "Unavailable", "allowNewSession": vm["allow"], "sessions": vm["sessions"],
-        "sessionHostHealthCheckResults": [{"healthCheckName": "SxSStackListenerCheck", "healthCheckResult": "HealthCheckSucceeded" if up else "HealthCheckFailed"}]}}
+        "status": "Available" if up and not unjoined else "Unavailable", "allowNewSession": vm["allow"], "sessions": vm["sessions"],
+        "sessionHostHealthCheckResults": [{"healthCheckName": "SxSStackListenerCheck", "healthCheckResult": "HealthCheckSucceeded" if up else "HealthCheckFailed"}] + join}}
 
 
 with state() as data:

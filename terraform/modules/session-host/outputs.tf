@@ -10,6 +10,10 @@ output "login_groups" {
   value = { for role, login in module.login : role => login.assigned }
 }
 
+output "entra_joined" {
+  value = length(azurerm_virtual_machine_extension.entra_join) == 1
+}
+
 output "setup" {
   description = "What the setup script on the host was told, except for the registration token."
   value       = { for p in azurerm_virtual_machine_run_command.register.parameter : p.name => p.value }

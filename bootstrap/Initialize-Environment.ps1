@@ -4,6 +4,8 @@ One-time setup for one environment: state storage, GitHub's sign-in to Azure, an
 
 .DESCRIPTION
 It writes the results to config/<environment>.tfvars and switches the environment on. Commit that file afterwards.
+With -HideIds, for a public repository, the IDs go to config/<environment>.private.tfvars instead. Git ignores that file,
+and the script stores it as a secret in GitHub. Later runs do the same as long as the file exists.
 Run it on your own computer after "az login" and "gh auth login". You need Owner on the subscription.
 With the Intune feature on, you also need to be able to grant Microsoft Graph permissions
 (Privileged Role Administrator). It is safe to run again.
@@ -18,13 +20,15 @@ param(
     [Parameter(Mandatory)] [string] $SubscriptionId,
     [ValidateSet('auto', 'names', 'ids')] [string] $SubjectFormat = 'auto',
     # Differs when your enterprise uses its own issuer or has its data on ghe.com. See docs/production.md, step 2.
-    [string] $TokenIssuer = 'https://token.actions.githubusercontent.com'
+    [string] $TokenIssuer = 'https://token.actions.githubusercontent.com',
+    [switch] $HideIds
 )
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '../scripts/AvdOps.psm1') -Force
 $root = Split-Path $PSScriptRoot -Parent
 $settingsFile = Join-Path $root "config/$Environment.tfvars"
+$privateFile = Join-Path $root "config/$Environment.private.tfvars"
 $settings = Get-AvdSettings $Environment
 $gallery = $Environment -eq 'images'
 if ($Environment -eq 'prod' -and -not $settings.Approvers) { throw 'Fill in "approvers" in config/prod.tfvars first. Production needs at least one.' }
@@ -32,12 +36,32 @@ if ($Environment -eq 'prod' -and -not $settings.Approvers) { throw 'Fill in "app
 if (-not $PSCmdlet.ShouldProcess("subscription $SubscriptionId and repository $Repository", "Set up '$Environment'")) { return }
 
 function Set-ConfigValue {
-    # Changes one value in the tfvars file and leaves comments and layout alone.
-    param([string] $Name, [string] $Value)
+    # Changes one value in a tfvars file and leaves comments and layout alone.
+    param([string] $Name, [string] $Value, [string] $File = $settingsFile)
     $pattern = [regex]::new("(?m)^(\s*$Name\s*=\s*)(`"[^`"]*`"|true|false)")
-    $text = Get-Content $settingsFile -Raw
-    if ($pattern.Matches($text).Count -ne 1) { throw "Expected exactly one '$Name' in $settingsFile." }
-    Set-Content $settingsFile $pattern.Replace($text, "`${1}$Value") -NoNewline
+    $text = Get-Content $File -Raw
+    if ($pattern.Matches($text).Count -ne 1) { throw "Expected exactly one '$Name' in $File." }
+    Set-Content $File $pattern.Replace($text, "`${1}$Value") -NoNewline
+}
+
+function Initialize-PrivateFile {
+    # Copies the blocks that hold IDs from the tfvars file, unless the private file has them already.
+    if (-not (Test-Path $privateFile)) { Set-Content $privateFile "# Not in Git. Run the setup script again after a change, to update the secret in GitHub.`n" -NoNewline }
+    foreach ($block in 'azure', 'state') {
+        if ((Get-Content $privateFile -Raw) -match "(?m)^$block\s*=") { continue }
+        $text = [regex]::Match((Get-Content $settingsFile -Raw), "(?ms)^$block\s*=\s*\{.*?^\}").Value
+        if (-not $text) { throw "There is no '$block' block in $settingsFile." }
+        Add-Content $privateFile "`n$text"
+    }
+}
+
+function Set-PrivateSecret {
+    param([string[]] $GitHubEnvironments)
+    $value = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Content $privateFile -Raw)))
+    foreach ($name in $GitHubEnvironments) {
+        $value | & gh secret set AVD_PRIVATE_SETTINGS --repo $Repository --env $name
+        if ($LASTEXITCODE -ne 0) { throw "GitHub refused the secret for the environment '$name'." }
+    }
 }
 
 function Invoke-Gh {
@@ -86,6 +110,8 @@ function Grant-Role {
     }
 }
 
+if ($HideIds -or (Test-Path $privateFile)) { Initialize-PrivateFile; $idFile = $privateFile } else { $idFile = $settingsFile }
+
 # With create = false, the script lists the roles at the end instead of assigning them.
 $assignRoles = $settings.RoleAssignments.pipeline_identities.create
 $leftToYou = [Collections.Generic.List[string]]::new()
@@ -109,7 +135,7 @@ if (-not $settings.State.use_existing_resource_group) {
 if ($account -eq 'CHANGE-ME') {
     $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("$SubscriptionId/$stateGroup"))).ToLower()
     $account = "stavdtf$($hash.Substring(0, 12))"
-    Set-ConfigValue 'storage_account' "`"$account`""
+    Set-ConfigValue 'storage_account' "`"$account`"" $idFile
 }
 if (-not $settings.State.use_existing_storage_account) {
     $null = Invoke-Az @('storage', 'account', 'create', '--name', $account, '--resource-group', $stateGroup, '--location', $settings.Location,
@@ -197,13 +223,15 @@ if (-not $gallery) {
 if ($settings.Approvers) { Set-Approver "$Environment-approval" $settings.Approvers }
 
 Write-Host "7. config/$Environment.tfvars"
-Set-ConfigValue 'tenant_id' "`"$tenantId`""
-Set-ConfigValue 'subscription_id' "`"$SubscriptionId`""
-Set-ConfigValue 'deploy_client_id' "`"$($deploy.clientId)`""
-Set-ConfigValue 'plan_client_id' "`"$($plan.clientId)`""
+Set-ConfigValue 'tenant_id' "`"$tenantId`"" $idFile
+Set-ConfigValue 'subscription_id' "`"$SubscriptionId`"" $idFile
+Set-ConfigValue 'deploy_client_id' "`"$($deploy.clientId)`"" $idFile
+Set-ConfigValue 'plan_client_id' "`"$($plan.clientId)`"" $idFile
+if ($idFile -eq $privateFile) { Set-PrivateSecret $Environment, "$Environment-operations", "$Environment-plan" }
 Set-ConfigValue 'enabled' 'true'
 
 Write-Host ''
+if ($idFile -eq $privateFile) { Write-Host "The IDs are in config/$Environment.private.tfvars and in GitHub secrets. Keep that file, and do not commit it." }
 Write-Host "Done. Commit the change to config/$Environment.tfvars. The pipeline deploys $Environment once it is on the main branch."
 Write-Host "Object ID of the deploy identity: $($deploy.principalId)"
 if ($leftToYou.Count) {

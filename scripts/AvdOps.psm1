@@ -28,11 +28,40 @@ function Get-EnvironmentStacks {
 function Get-VarFileArguments {
     # The tfvars files of an environment. Later files win.
     param([Parameter(Mandatory)] [string] $Environment)
-    foreach ($name in 'common.tfvars', "$Environment.tfvars", "$Environment.hosts.tfvars.json") {
+    foreach ($name in 'common.tfvars', "$Environment.tfvars", "$Environment.private.tfvars", "$Environment.hosts.tfvars.json") {
         $path = Join-Path $script:ConfigRoot $name
         if (Test-Path $path) { "-var-file=$path" }
         elseif ($name -eq "$Environment.tfvars") { throw "There is no $name in the config folder." }
     }
+}
+
+function Import-PrivateSettings {
+    # Writes the settings that are kept in a GitHub secret, not in the repository, to a file that Git ignores.
+    # GitHub hides each value in the log from here on. The secret is Base64, because GitHub hides every line of a
+    # longer text, also a line that is only a bracket.
+    param([Parameter(Mandatory)] [string] $Environment, [Parameter(Mandatory)] [string] $Secret)
+    $path = Join-Path $script:ConfigRoot "$Environment.private.tfvars"
+    Set-Content $path ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Secret))) -NoNewline
+    if ($env:GITHUB_ACTIONS) { Get-PrivateValues | ForEach-Object { Write-Host "::add-mask::$_" } }
+}
+
+function Get-PrivateValues {
+    # Every longer text in the private files. Longest first, so that no part of a value is left over.
+    foreach ($file in Get-ChildItem $script:ConfigRoot -Filter '*.private.tfvars' -File) {
+        $text = (Get-Content $file.FullName | Where-Object { $_ -notmatch '^\s*(#|//)' }) -join "`n"
+        [regex]::Matches($text, '"([^"\r\n]{8,})"') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -ne 'CHANGE-ME' }
+    }
+}
+
+function Hide-PrivateText {
+    # Removes private values from text that others can read. Does nothing when there are no private settings.
+    param([AllowEmptyString()] [AllowNull()] [string] $Text)
+    if (-not $Text -or -not (Test-Path (Join-Path $script:ConfigRoot '*.private.tfvars'))) { return $Text }
+    foreach ($value in Get-PrivateValues | Sort-Object Length -Descending -Unique) { $Text = $Text -replace [regex]::Escape($value), '***' }
+    # Azure tells anyone who asks which tenant a Key Vault or storage account belongs to, so their names go too.
+    $Text = $Text -replace '\[id=[^\]]*\]', '[id=***]' -replace '(?i)\b(vaults|storageAccounts)/[\w-]+', '$1/***'
+    $Text = $Text -replace '(?i)\bkv-[a-z0-9-]+', '***' -replace '(?i)[a-z0-9-]+(\.privatelink)?\.(vault\.azure\.net|(blob|file|dfs|queue|table)\.core\.windows\.net)', '***.$2'
+    $Text -replace '(?i)(storage_account_name|"?name"?)(\s*[=:]\s*)"st[a-z0-9]{6,}"', '$1$2"***"'
 }
 
 function Get-AvdSettings {
@@ -55,7 +84,7 @@ function Get-AvdSettings {
         if ($Environment -ne 'images') { $fields += 'features = local.features', 'names = local.names', 'log_analytics_id = local.log_analytics_id' }
         $errorFile = Join-Path $folder 'error.txt'
         $output = "jsonencode({ $($fields -join ', ') })" | & terraform "-chdir=$folder" console @files 2>$errorFile
-        if ($LASTEXITCODE -ne 0 -or -not $output) { throw "The settings of '$Environment' are not valid. $(Get-Content $errorFile -Raw)" }
+        if ($LASTEXITCODE -ne 0 -or -not $output) { throw "The settings of '$Environment' are not valid. $(Hide-PrivateText (Get-Content $errorFile -Raw))" }
     }
     finally { Remove-Item $folder -Recurse -Force }
 
@@ -154,7 +183,7 @@ function Invoke-Az {
         finally { Remove-Item $errorFile -Force }
         if ($code -eq 0) { return ($output -join "`n") }
         $transient = $message -match 'TooManyRequests|\b429\b|\b50[0234]\b|timed out|Connection (reset|aborted)|Conflict: another operation'
-        if (-not $transient -or $attempt -ge $Attempts) { throw "az $($Arguments[0..1] -join ' ') failed: $message" }
+        if (-not $transient -or $attempt -ge $Attempts) { throw "az $($Arguments[0..1] -join ' ') failed: $(Hide-PrivateText $message)" }
         Start-Sleep -Seconds ([math]::Pow(2, $attempt) * 5)
     }
 }
@@ -362,7 +391,8 @@ function Get-MinimumBuild {
 
 function Test-Extensions {
     param([Parameter(Mandatory)] $Settings, [Parameter(Mandatory)] $SessionHost)
-    $expected = @('AADLoginForWindows')
+    $expected = @()
+    if ($Settings.Features.entra_join) { $expected += 'AADLoginForWindows' }
     if ($Settings.Features.monitoring) { $expected += 'AzureMonitorWindowsAgent' }
     $found = @(Invoke-RestList "https://management.azure.com$($SessionHost.VmId)/extensions?api-version=$script:ComputeApi" | Where-Object { $_ })
     foreach ($name in $expected) {
@@ -376,10 +406,15 @@ function Test-Extensions {
 }
 
 function Test-AvdHealth {
-    param([Parameter(Mandatory)] $SessionHost)
+    # AVD reports a host that is not joined as Unavailable. With -NotJoined, only failures that come from that are accepted.
+    param([Parameter(Mandatory)] $SessionHost, [switch] $NotJoined)
     $failed = @($SessionHost.HealthChecks | Where-Object { $_ -and $_.healthCheckResult -eq 'HealthCheckFailed' } |
             ForEach-Object { $_.healthCheckName })
-    $ok = $SessionHost.Status -eq 'Available' -and $failed.Count -eq 0
+    $joinChecks = 'DomainJoinedCheck', 'DomainTrustCheck', 'DomainReachable', 'AADJoinedHealthCheck'
+    $other = @($failed | Where-Object { $_ -notin $joinChecks })
+    # Without a failed join check, or in a state such as Shutdown or Upgrading, the missing join is not the reason.
+    $ok = if ($NotJoined -and $failed.Count -gt 0) { $SessionHost.Status -in 'Available', 'Unavailable' -and $other.Count -eq 0 }
+    else { $SessionHost.Status -eq 'Available' -and $failed.Count -eq 0 }
     New-Check 'AVD health' $ok $(if (-not $ok) { "Status is $($SessionHost.Status). Failed checks: $(if ($failed) { $failed -join ', ' } else { 'none' })." })
 }
 
@@ -453,7 +488,7 @@ function Test-SessionHost {
 
     $tests = [ordered]@{
         'VM extensions'      = { Test-Extensions $Settings $SessionHost }
-        'AVD health'         = { Test-AvdHealth $SessionHost }
+        'AVD health'         = { Test-AvdHealth $SessionHost -NotJoined:(-not $Settings.Features.entra_join) }
         'Checks on the host' = { Test-Guest $Settings $SessionHost $MinimumBuild }
     }
     if ($Settings.Features.intune) { $tests['Intune'] = { Test-Intune $Settings $SessionHost } }
@@ -594,7 +629,7 @@ function ConvertTo-TagTime {
 
 function Invoke-Terraform {
     param([Parameter(Mandatory)] [string] $Stack, [Parameter(Mandatory)] [string[]] $Arguments)
-    & terraform "-chdir=$(Join-Path $script:RepoRoot "terraform/$Stack")" @Arguments | Out-Host
+    & terraform "-chdir=$(Join-Path $script:RepoRoot "terraform/$Stack")" @Arguments 2>&1 | ForEach-Object { Hide-PrivateText "$_" } | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "terraform $($Arguments[0]) failed for $Stack." }
 }
 
@@ -629,6 +664,7 @@ function Set-WorkflowOutput {
 
 function Write-Summary {
     param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Text)
+    $Text = Hide-PrivateText $Text
     Write-Host $Text
     if ($env:GITHUB_STEP_SUMMARY) { $Text | Add-Content $env:GITHUB_STEP_SUMMARY }
 }

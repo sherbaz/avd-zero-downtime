@@ -36,6 +36,7 @@ jobs:
       - uses: ./.github/actions/sign-in
         with:
           environment: ${{ inputs.environment }}
+          private_settings: ${{ secrets.AVD_PRIVATE_SETTINGS }}
       - id: plan
         shell: pwsh
         run: ./scripts/New-EnvironmentPlan.ps1 -Environment $env:ENVIRONMENT
@@ -92,6 +93,7 @@ jobs:
       - uses: ./.github/actions/sign-in
         with:
           environment: ${{ inputs.environment }}
+          private_settings: ${{ secrets.AVD_PRIVATE_SETTINGS }}
       - name: Apply, check, open and drain
         shell: pwsh
         run: ./scripts/Deploy-Environment.ps1 -Environment $env:ENVIRONMENT -ApprovedInfrastructure $env:INFRASTRUCTURE -ApprovedHosts $env:HOSTS

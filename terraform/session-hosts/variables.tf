@@ -90,9 +90,21 @@ variable "features" {
   validation {
     condition = length(setsubtract(keys(var.features), [
       "intune", "fslogix", "private_networking", "nat_gateway", "zone_redundant", "scaling_plan", "monitoring", "single_sign_on",
-      "shared_storage",
+      "shared_storage", "entra_join",
     ])) == 0
     error_message = "features contains a switch that does not exist."
+  }
+  validation {
+    # The defaults here are the ones in locals.tf.
+    condition = lookup(var.features, "entra_join", true) || !anytrue([
+      lookup(var.features, "intune", true), lookup(var.features, "fslogix", true),
+      lookup(var.features, "single_sign_on", true), lookup(var.features, "shared_storage", false),
+    ])
+    error_message = "With entra_join off, intune, fslogix, single_sign_on and shared_storage must be off too. They need a joined host."
+  }
+  validation {
+    condition     = lookup(var.features, "entra_join", true) || var.environment != "prod"
+    error_message = "entra_join must be on in production. Users cannot connect to a host that is not joined."
   }
 }
 

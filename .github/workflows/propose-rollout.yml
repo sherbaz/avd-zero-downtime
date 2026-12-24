@@ -54,6 +54,7 @@ jobs:
       - uses: ./.github/actions/sign-in
         with:
           environment: ${{ needs.config.outputs.first }}
+          private_settings: ${{ secrets.AVD_PRIVATE_SETTINGS }}
       - id: change
         shell: pwsh
         run: >-

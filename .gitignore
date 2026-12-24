@@ -6,4 +6,6 @@ plan.json
 crash.log
 reports/
 os-build.txt
+# IDs that must not be in the repository. The setup script stores them as GitHub secrets.
+config/*.private.tfvars
 __pycache__/

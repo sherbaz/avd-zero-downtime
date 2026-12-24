@@ -57,8 +57,21 @@ run "marketplace_image_without_extras" {
   }
 
   assert {
-    condition     = length(output.hosts) == 1
-    error_message = "There must be one host."
+    condition     = length(output.hosts) == 1 && alltrue([for h in module.host : h.entra_joined])
+    error_message = "There must be one host, and it must join Entra ID."
+  }
+}
+
+run "without_a_directory_join" {
+  command = plan
+  variables {
+    features      = { entra_join = false, intune = false, fslogix = false, single_sign_on = false }
+    session_hosts = { blue = { image_version = "2026.11.1", count = 1 }, green = { image_version = "", count = 0 } }
+  }
+
+  assert {
+    condition     = length(module.host) == 1 && alltrue([for h in module.host : !h.entra_joined])
+    error_message = "The host must be created without the extension that joins it."
   }
 }
 

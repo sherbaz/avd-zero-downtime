@@ -47,6 +47,7 @@ jobs:
       - uses: ./.github/actions/sign-in
         with:
           environment: ${{ matrix.environment }}
+          private_settings: ${{ secrets.AVD_PRIVATE_SETTINGS }}
           identity: plan
       - shell: pwsh
         run: ./scripts/New-EnvironmentPlan.ps1 -Environment $env:ENVIRONMENT -Preview
@@ -62,6 +63,8 @@ jobs:
       contents: read
       id-token: write
     uses: ./.github/workflows/environment.yml
+    # Without this, a called workflow cannot read the secrets of its own GitHub environments.
+    secrets: inherit
     with:
       environment: images
 
@@ -75,6 +78,8 @@ jobs:
       (needs.images.result == 'success' || !contains(fromJSON(needs.config.outputs.enabled || '[]'), 'images'))
     permissions: *stage_permissions
     uses: ./.github/workflows/environment.yml
+    # Without this, a called workflow cannot read the secrets of its own GitHub environments.
+    secrets: inherit
     with:
       environment: test
 
@@ -88,6 +93,8 @@ jobs:
       (needs.test.result == 'success' || !contains(fromJSON(needs.config.outputs.enabled || '[]'), 'test'))
     permissions: *stage_permissions
     uses: ./.github/workflows/environment.yml
+    # Without this, a called workflow cannot read the secrets of its own GitHub environments.
+    secrets: inherit
     with:
       environment: nonprod
 
@@ -102,6 +109,8 @@ jobs:
       (needs.nonprod.result == 'success' || !contains(fromJSON(needs.config.outputs.enabled || '[]'), 'nonprod'))
     permissions: *stage_permissions
     uses: ./.github/workflows/environment.yml
+    # Without this, a called workflow cannot read the secrets of its own GitHub environments.
+    secrets: inherit
     with:
       environment: prod
       approval: true

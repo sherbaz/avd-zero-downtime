@@ -50,6 +50,7 @@ jobs:
         uses: ./.github/actions/sign-in
         with:
           environment: ${{ matrix.environment }}
+          private_settings: ${{ secrets.AVD_PRIVATE_SETTINGS }}
       - id: retire
         if: steps.pipeline.outputs.running == '0'
         shell: pwsh

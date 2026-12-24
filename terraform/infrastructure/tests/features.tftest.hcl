@@ -78,6 +78,24 @@ run "profiles_without_private_networking" {
   }
 }
 
+run "features_that_need_a_joined_host_are_refused" {
+  command = plan
+  variables {
+    environment = "small"
+    features    = { entra_join = false, intune = false, single_sign_on = false }
+  }
+  expect_failures = [var.features]
+}
+
+run "production_without_a_join_is_refused" {
+  command = plan
+  variables {
+    environment = "prod"
+    features    = { entra_join = false, intune = false, fslogix = false, single_sign_on = false }
+  }
+  expect_failures = [var.features]
+}
+
 run "misspelled_switch_is_refused" {
   command = plan
   variables {

@@ -69,6 +69,11 @@ variable "image" {
   })
 }
 
+variable "entra_join" {
+  description = "Whether the host joins Entra ID. Users cannot connect to a host that is not joined."
+  type        = bool
+}
+
 variable "intune" {
   type = bool
 }

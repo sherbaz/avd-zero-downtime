@@ -55,6 +55,22 @@ Describe 'A patch cycle' {
         Assert-NothingUnsafe
     }
 
+    It 'runs the same cycle with hosts that are not joined' {
+        Reset-World
+        $config = Join-Path $env:AVD_CONFIG_ROOT 'small.tfvars'
+        (Get-Content $config -Raw).Replace('features = {', "features = {`n  entra_join = false") | Set-Content $config
+        Edit-World { param($w) $w.unjoined = $true }
+        Invoke-Deploy
+        Set-Rollout green '26200.1.1' 2 '26200.2.1' 2
+        Invoke-Deploy
+
+        $world = Get-World
+        @(Get-HostsOf $world green).Count | Should -Be 2
+        Get-HostsOf $world green | ForEach-Object { $world.vms[$_].allow | Should -BeTrue }
+        Get-HostsOf $world blue | ForEach-Object { $world.vms[$_].tags['avd-autoscale-exclude'] | Should -Be 'draining' }
+        Assert-NothingUnsafe
+    }
+
     It 'adds, opens, drains, retires and deletes without signing anyone out' {
         $old = @(Get-HostsOf (Get-World) blue)
         Edit-World { param($w) $w.vms[$old[0]].sessions = 3 }

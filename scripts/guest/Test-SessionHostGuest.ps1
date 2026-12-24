@@ -43,7 +43,11 @@ Add-Check 'No restart pending' {
 }
 
 $dsreg = (& dsregcmd.exe /status) -join "`n"
-Add-Check 'Entra ID join' { if ($dsreg -notmatch 'AzureAdJoined\s*:\s*YES') { 'The host is not joined to Entra ID.' } }
+Add-Check 'Entra ID join' {
+    $joined = $dsreg -match 'AzureAdJoined\s*:\s*YES'
+    if ($settings.features.entra_join -and -not $joined) { 'The host is not joined to Entra ID.' }
+    elseif (-not $settings.features.entra_join -and $joined) { 'The host is joined to Entra ID, but entra_join is off.' }
+}
 
 if ($settings.features.intune) {
     Add-Check 'Intune enrolment' { if ($dsreg -notmatch 'MdmUrl\s*:\s*https') { 'The host is not enrolled in Intune.' } }
