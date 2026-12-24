@@ -4,7 +4,7 @@ Terraform and GitHub Actions for an Azure Virtual Desktop (AVD) environment whos
 
 Hosts are never patched in place. Each month new hosts, built from a patched image, join the same host pool. They stay closed to users until they pass every check. Then the old hosts stop taking new sign-ins and are deleted once their last user has left.
 
-**Status:** the code passes its offline tests, but it has not been deployed to Azure yet. Prove it in test before using it for real users. See [Set up test](docs/test.md).
+**Status:** tested in Azure in December 2026, in a small test environment with one host that was not joined to a directory. Creating, checking, patching, rolling back and deleting hosts worked, and a host that failed its checks stayed closed. Not tested in Azure yet: signing in to a desktop, users staying connected during a rollout, the directory join, and the features that test leaves off, such as Intune, FSLogix and single sign-on. Prove those in test before using it for real users. See [Set up test](docs/test.md).
 
 ## Start here
 
