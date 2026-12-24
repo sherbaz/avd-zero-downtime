@@ -97,11 +97,11 @@ function Set-Approver {
 function Grant-Role {
     param([string] $PrincipalId, [string] $Role, [string] $Scope, [string[]] $Extra = @())
     if (-not $assignRoles) { $leftToYou.Add("$Role | object ID $PrincipalId | $Scope"); return }
-    $existing = Invoke-Az @('role', 'assignment', 'list', '--assignee', $PrincipalId, '--role', $Role, '--scope', $Scope, '--query', '[].id', '--output', 'tsv')
-    if ($existing) { return }
-    # New identities take a moment to appear, so try for up to two minutes.
+    # New identities take a moment to appear, for the look-up as well, so try for up to two minutes.
     for ($i = 1; ; $i++) {
         try {
+            $existing = Invoke-Az @('role', 'assignment', 'list', '--assignee', $PrincipalId, '--role', $Role, '--scope', $Scope, '--query', '[].id', '--output', 'tsv')
+            if ($existing) { return }
             $null = Invoke-Az (@('role', 'assignment', 'create', '--assignee-object-id', $PrincipalId, '--assignee-principal-type', 'ServicePrincipal',
                     '--role', $Role, '--scope', $Scope, '--output', 'none') + $Extra)
             return
@@ -121,9 +121,10 @@ $tenantId = (Invoke-Az @('account', 'show', '--query', 'tenantId', '--output', '
 $subscriptionScope = "/subscriptions/$SubscriptionId"
 
 Write-Host '1. Azure resource providers'
-foreach ($name in 'Compute', 'DesktopVirtualization', 'Insights', 'KeyVault', 'ManagedIdentity', 'Network', 'OperationalInsights', 'Storage') {
-    $null = Invoke-Az @('provider', 'register', '--namespace', "Microsoft.$name", '--output', 'none')
-}
+$providers = 'Compute', 'DesktopVirtualization', 'Insights', 'KeyVault', 'ManagedIdentity', 'Network', 'OperationalInsights', 'Storage'
+foreach ($name in $providers) { $null = Invoke-Az @('provider', 'register', '--namespace', "Microsoft.$name", '--output', 'none') }
+# A new subscription can take several minutes, and the next steps fail until the registration is done.
+foreach ($name in $providers) { $null = Invoke-Az @('provider', 'register', '--namespace', "Microsoft.$name", '--wait', '--output', 'none') }
 
 Write-Host '2. Storage for Terraform state'
 $stateGroup = $settings.State.resource_group
