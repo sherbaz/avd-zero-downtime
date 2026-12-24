@@ -128,7 +128,7 @@ shared_storage = {
 }
 
 rollout = {
-  validation_timeout_minutes = 10
+  validation_timeout_minutes = 35
   canary_watch_minutes       = 2
   rollback_window_hours      = 1
   warn_every_hours           = 1
