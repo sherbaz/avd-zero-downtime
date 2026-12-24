@@ -128,7 +128,7 @@ shared_storage = {
 }
 
 rollout = {
-  validation_timeout_minutes = 45
+  validation_timeout_minutes = 15
   canary_watch_minutes       = 2
   rollback_window_hours      = 1
   warn_every_hours           = 1
@@ -139,5 +139,6 @@ validation = {
   required_policies = []
   applications = [
     { name = "Microsoft Edge", path = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" },
+    { name = "Bad host test", path = "C:\\does-not-exist.exe" },
   ]
 }
