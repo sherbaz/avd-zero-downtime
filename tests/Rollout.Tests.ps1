@@ -126,6 +126,28 @@ Describe 'A patch cycle' {
         Assert-NothingUnsafe
     }
 
+    It 'opens a host only when the customer''s own scripts pass, and reports what they said' {
+        $page = (Join-Path $env:AVD_CONFIG_ROOT 'page.html') -replace '\\', '/'
+        Add-Content (Join-Path $env:AVD_CONFIG_ROOT 'small.tfvars') "validation = { scripts = [{ name = `"Intranet`", file = `"templates/runner.sh`", run_on = `"runner`", settings = { URL = `"file://$page`" } }] }"
+        Set-Rollout green '26200.1.1' 2 '26200.2.1' 2
+        $env:GITHUB_STEP_SUMMARY = Join-Path $env:AVD_CONFIG_ROOT 'summary.md'
+        try {
+            { Invoke-Deploy } | Should -Throw '*stay closed*'
+            $world = Get-World
+            Get-HostsOf $world green | ForEach-Object { $world.vms[$_].allow | Should -BeFalse }
+            Get-HostsOf $world blue | ForEach-Object { $world.vms[$_].allow | Should -BeTrue }
+            Get-Content $env:GITHUB_STEP_SUMMARY -Raw | Should -BeLike '*| Intranet | Failed | *does not answer. (exit code 1) |*'
+
+            Set-Content $page 'hello'
+            Invoke-Deploy
+            $world = Get-World
+            Get-HostsOf $world green | ForEach-Object { $world.vms[$_].allow | Should -BeTrue }
+            Get-Content $env:GITHUB_STEP_SUMMARY -Raw | Should -BeLike '*| Intranet | Passed | *answers. |*'
+        }
+        finally { $env:GITHUB_STEP_SUMMARY = $null }
+        Assert-NothingUnsafe
+    }
+
     It 'keeps users on the old hosts when a new host keeps failing' {
         $old = @(Get-HostsOf (Get-World) blue)
         Set-Rollout green '26200.1.1' 2 '26200.2.1' 2

@@ -154,4 +154,8 @@ validation = {
   applications = [
     { name = "Microsoft Edge", path = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" },
   ]
+
+  # Your own scripts from the validation folder. See docs/validation.md.
+  # { name = "File server", file = "Test-FileServer.ps1", run_on = "host", settings = { SERVER = "files.contoso.com" } },
+  scripts = []
 }

@@ -30,6 +30,8 @@ if (-not $rollout.session_hosts[$active].image_version) {
     Write-Summary "$Environment has no image version yet. Run the *Propose rollout* workflow to set one."
     return
 }
+# Stops here, before anything changes, if a script is missing.
+$null = Get-ValidationScripts $settings
 $minimumBuild = Get-MinimumBuild $settings $rollout.session_hosts[$active].image_version
 
 function Update-Hosts {
@@ -139,6 +141,15 @@ function Write-Report {
         $failed = @($Results[$name] | Where-Object { -not $_.Ok })
         $detail = ($failed | ForEach-Object { "$($_.Name): $($_.Detail)" }) -join '<br>' -replace '\|', '/' -replace "`r?`n", ' '
         Write-Summary "| $name | $(if ($failed) { 'Failed' } else { 'Passed' }) | $detail |"
+    }
+    $custom = @(foreach ($name in $Results.Keys) { $Results[$name] | Where-Object Name -Like 'Script: *' | Select-Object @{ n = 'Host'; e = { $name } }, * })
+    if (-not $custom) { return }
+    Write-Summary ''
+    Write-Summary '| Host | Your validation script | Result | Message |'
+    Write-Summary '| --- | --- | --- | --- |'
+    foreach ($item in $custom) {
+        $detail = $item.Detail -replace '\|', '/' -replace "`r?`n", ' '
+        Write-Summary "| $($item.Host) | $($item.Name -replace '^Script: ') | $(if ($item.Ok) { 'Passed' } else { 'Failed' }) | $detail |"
     }
 }
 

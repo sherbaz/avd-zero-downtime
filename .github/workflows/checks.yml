@@ -57,9 +57,9 @@ jobs:
       - name: Lint and test
         shell: pwsh
         run: |
-          $issues = @('scripts', 'bootstrap', 'image' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Recurse -Settings ./PSScriptAnalyzerSettings.psd1 })
+          $issues = @('scripts', 'bootstrap', 'image', 'validation/templates' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Recurse -Settings ./PSScriptAnalyzerSettings.psd1 })
           $windows = @{ IncludeRules = 'PSUseCompatibleSyntax'; Rules = @{ PSUseCompatibleSyntax = @{ Enable = $true; TargetVersions = @('5.1') } } }
-          $issues += @('scripts/guest', 'image/scripts' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Recurse -Settings $windows })
+          $issues += @('scripts/guest', 'image/scripts', 'validation/templates/Host.ps1' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Recurse -Settings $windows })
           $issues | Format-Table -AutoSize
           if ($issues) { throw "PSScriptAnalyzer found $($issues.Count) issue(s)." }
           Invoke-Pester -Path tests -CI
