@@ -50,6 +50,13 @@ Describe 'Rules between environments' {
         $ranges = 'test', 'nonprod', 'prod' | ForEach-Object { Select-String -Path (Join-Path $repo "config/$_.tfvars") -Pattern 'address_space\s*=\s*"(.+)"' | ForEach-Object { $_.Matches[0].Groups[1].Value } }
         @($ranges | Sort-Object -Unique).Count | Should -Be 3
     }
+    It 'can be read in a dry run of the setup script' {
+        # Only a script that is started with -File passes its dry run on to the module.
+        $output = & pwsh -NoProfile -File (Join-Path $repo 'bootstrap/Initialize-Environment.ps1') -Environment test -Repository example/avd `
+            -SubscriptionId 00000000-0000-0000-0000-000000000001 -HideIds -WhatIf 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
+        $output -join "`n" | Should -BeLike "*Set up 'test'*"
+    }
     It 'never lets production be destroyed' { (Get-AvdSettings prod).AllowDestroy | Should -BeFalse }
     It 'uses the same variables and names in both stacks' {
         foreach ($name in 'variables.tf', 'locals.tf') {
