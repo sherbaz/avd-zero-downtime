@@ -29,11 +29,12 @@ module "host_pool" {
     )
   }
 
-  # Keeps updates of the AVD agent itself out of working hours.
+  # Keeps updates of the AVD agent itself out of working hours. The time zone is set here, because azurerm 4.81
+  # leaves out the schedule of a new host pool when use_session_host_timezone is on, and Azure then refuses it.
   virtual_desktop_host_pool_scheduled_agent_updates = {
-    enabled                   = true
-    use_session_host_timezone = true
-    schedule                  = [{ day_of_week = "Sunday", hour_of_day = 2 }]
+    enabled  = true
+    timezone = var.time_zone
+    schedule = [{ day_of_week = "Sunday", hour_of_day = 2 }]
   }
 
   diagnostic_settings = var.log_analytics == null ? {} : {
