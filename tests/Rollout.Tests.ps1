@@ -114,6 +114,18 @@ Describe 'A patch cycle' {
         Assert-NothingUnsafe
     }
 
+    It 'restarts a new host again when Windows asks for it' {
+        Set-Rollout green '26200.1.1' 2 '26200.2.1' 2
+        $slow = 'tstsg' + [Convert]::ToHexString([Security.Cryptography.SHA1]::HashData([Text.Encoding]::UTF8.GetBytes('26200.2.1'))).ToLower().Substring(0, 4) + '01'
+        Edit-World { param($w) $w.pending = @{ $slow = 2 } }
+        Invoke-Deploy
+        $world = Get-World
+        @($world.events | Where-Object { $_ -eq "create $slow" }).Count | Should -Be 1
+        @($world.events | Where-Object { $_ -eq "restart $slow" }).Count | Should -Be 2
+        $world.vms[$slow].allow | Should -BeTrue
+        Assert-NothingUnsafe
+    }
+
     It 'keeps users on the old hosts when a new host keeps failing' {
         $old = @(Get-HostsOf (Get-World) blue)
         Set-Rollout green '26200.1.1' 2 '26200.2.1' 2

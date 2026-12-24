@@ -101,6 +101,8 @@ function Start-Hosts {
 
 function Test-Hosts {
     # Repeats the checks until every host passes or time runs out. Returns the last results per host.
+    # Windows sometimes asks for another restart after the first one, for example when it removes a feature.
+    $restarts = @{}
     $deadline = (Get-Date).AddMinutes([double]$settings.Rollout.validation_timeout_minutes)
     $results = [ordered]@{}
     while ($true) {
@@ -109,6 +111,11 @@ function Test-Hosts {
             $results[$item.Name] = @(Test-SessionHost $settings $item $minimumBuild)
             $failed = @($results[$item.Name] | Where-Object { -not $_.Ok })
             Write-Host "$($item.Name): $(if ($failed) { "waiting for $($failed.Name -join ', ')" } else { 'passed' })"
+            if ($failed.Name -contains 'No restart pending' -and -not $item.AllowNewSession -and $item.Sessions -eq 0 -and $restarts[$item.Name] -lt 3) {
+                $restarts[$item.Name]++
+                Write-Host "Restarting $($item.Name), because Windows asks for it."
+                $null = Invoke-Az @('vm', 'restart', '--ids', $item.VmId)
+            }
         }
         $open = @($results.Keys | Where-Object { $results[$_] | Where-Object { -not $_.Ok } })
         if (-not $open -or (Get-Date) -gt $deadline) { return $results }
