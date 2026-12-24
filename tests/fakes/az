@@ -96,13 +96,17 @@ with state() as data:
                 out = "Remote desktop is on."
             else:
                 bad = data["bad"].get(name, 0) > 0
-                out = "AVDRESULT:" + json.dumps([{"n": "Patch level", "ok": not bad, "d": "old build" if bad else ""}])
-                event(data, "check", name, "failed" if bad else "passed")
+                pending = data.get("pending", {}).get(name, 0) > 0
+                out = "AVDRESULT:" + json.dumps([{"n": "Patch level", "ok": not bad, "d": "old build" if bad else ""},
+                                                 {"n": "No restart pending", "ok": not pending, "d": "waiting" if pending else ""}])
+                event(data, "check", name, "failed" if bad or pending else "passed")
             print(json.dumps({"value": [{"code": "ComponentStatus/StdOut/succeeded", "message": out}, {"code": "ComponentStatus/StdErr/succeeded", "message": ""}]}))
         else:
             if args[1] == "restart" and vm["sessions"]:
                 event(data, "UNSAFE-RESTART", name)
             vm["running"] = args[1] != "deallocate"
+            if args[1] == "restart" and data.get("pending", {}).get(name):
+                data["pending"][name] -= 1
             event(data, args[1], name)
     else:
         raise SystemExit(f"fake az: unknown command {args}")
