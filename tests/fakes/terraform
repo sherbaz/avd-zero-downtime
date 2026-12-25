@@ -85,5 +85,15 @@ elif args[0] == "apply":
                                  "tags": {"avd-generation": generation, "avd-autoscale-exclude": "validating", "avd-image-version": version, "avd-host-pool": "hp-tst-small"}}
             event(data, "create", name)
     time.sleep(1)
+elif args[0] == "destroy":
+    with state() as data:
+        event(data, "destroy", stack)
+        failures = data.setdefault("destroy_failures", {})
+        failures[stack] = failures.get(stack, 0) - 1
+        failed = failures[stack] >= 0
+        if not failed:
+            data["vms" if stack == "session-hosts" else "infrastructure"] = {} if stack == "session-hosts" else False
+    if failed:
+        sys.exit("the host pool still has ApplicationGroups associated with it")
 else:
     sys.exit(f"fake terraform: unknown command {args}")

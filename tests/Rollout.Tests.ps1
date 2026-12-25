@@ -259,3 +259,21 @@ Describe 'One stage of the pipeline' {
         Assert-NothingUnsafe
     }
 }
+
+Describe 'Deleting an environment' {
+    BeforeEach { Reset-World }
+
+    It 'tries once more when Azure refuses for a moment' {
+        Edit-World { param($w) $w.destroy_failures = @{ infrastructure = 1 } }
+        & (Join-Path $repo 'scripts/Remove-Environment.ps1') -Environment small -RetrySeconds 0 *>&1 | Out-Null
+        $world = Get-World
+        $world.infrastructure | Should -BeFalse
+        @($world.events) | Should -Be @('destroy session-hosts', 'destroy infrastructure', 'destroy infrastructure')
+    }
+
+    It 'fails when Azure refuses twice' {
+        Edit-World { param($w) $w.destroy_failures = @{ infrastructure = 2 } }
+        { & (Join-Path $repo 'scripts/Remove-Environment.ps1') -Environment small -RetrySeconds 0 *>&1 | Out-Null } | Should -Throw '*destroy failed for infrastructure*'
+        (Get-World).infrastructure | Should -BeTrue
+    }
+}

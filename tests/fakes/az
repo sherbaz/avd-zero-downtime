@@ -73,6 +73,8 @@ def record(name, vm, unjoined):
 with state() as data:
     if args[:2] == ["account", "show"]:
         print("sub")
+    elif args[:2] == ["group", "exists"]:
+        print("true" if data["infrastructure"] else "false")
     elif args[0] == "rest":
         body = option("--body")
         answer = rest(data, option("--method"), option("--uri"), json.load(open(body[1:])) if body else None)
