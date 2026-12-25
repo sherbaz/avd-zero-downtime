@@ -2,7 +2,10 @@
 .SYNOPSIS
 Deletes an environment that has allow_destroy = true in its tfvars file.
 #>
-param([Parameter(Mandatory)] [string] $Environment)
+param(
+    [Parameter(Mandatory)] [string] $Environment,
+    [int] $RetrySeconds = 60
+)
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'AvdOps.psm1') -Force
@@ -20,5 +23,12 @@ if ((Invoke-Az @('group', 'exists', '--name', $settings.HostsGroup)).Trim() -eq 
     Start-DeletedHosts $hosts
 }
 foreach ($stack in $stacks) {
-    Invoke-Terraform $stack (@('destroy', '-input=false', '-auto-approve', '-lock-timeout=5m') + @(Get-VarFileArguments $Environment))
+    $arguments = @('destroy', '-input=false', '-auto-approve', '-lock-timeout=5m') + @(Get-VarFileArguments $Environment)
+    try { Invoke-Terraform $stack $arguments }
+    catch {
+        # Azure can say for a moment that a host pool still has application groups, although they are gone.
+        Write-Host "$_ Trying once more in $RetrySeconds seconds."
+        Start-Sleep -Seconds $RetrySeconds
+        Invoke-Terraform $stack $arguments
+    }
 }
