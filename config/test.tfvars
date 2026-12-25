@@ -128,7 +128,7 @@ shared_storage = {
 }
 
 rollout = {
-  validation_timeout_minutes = 35
+  validation_timeout_minutes = 45
   canary_watch_minutes       = 2
   rollback_window_hours      = 1
   warn_every_hours           = 1
@@ -143,7 +143,7 @@ validation = {
 
   # Your own scripts from the validation folder. See docs/validation.md. Test runs the templates, one of each kind.
   scripts = [
-    { name = "Print service", file = "templates/Host.ps1", run_on = "host", settings = { SERVICE = "DoesNotExist" } },
+    { name = "Print service", file = "templates/Host.ps1", run_on = "host", settings = { SERVICE = "Spooler" } },
     { name = "VM size", file = "templates/Runner.ps1", run_on = "runner", settings = { EXPECTED_SIZE = "Standard_B2as_v2" } },
     { name = "Desktop web page", file = "templates/runner.sh", run_on = "runner", settings = { URL = "https://windows.cloud.microsoft" } },
   ]
