@@ -3,7 +3,7 @@
 environment = "test"
 
 # Off until the setup script has prepared Azure. The pipeline skips an environment that is off.
-enabled = true
+enabled = false
 
 # Filled in by bootstrap/Initialize-Environment.ps1. None of it is secret. With -HideIds it stays CHANGE-ME here.
 azure = {
