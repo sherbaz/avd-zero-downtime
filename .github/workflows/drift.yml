@@ -2,8 +2,8 @@
 name: Drift check
 
 on:
-  schedule:
-    - cron: "40 18 * * *"
+  #schedule:
+  #  - cron: "40 18 * * *"
   workflow_dispatch:
 
 permissions:
